@@ -13,7 +13,7 @@ of the estimated correction is an Auto ReTouch algorithm.
 
 The ONNX model publisher declares Apache-2.0 on the model card covering these
 converted weights. The original project also publishes its code under Apache-2.0.
-Installation is manual. Any future redistribution must meet the license and
+Installation can be manual or requested in **AI models…**. Any future redistribution must meet the license and
 notice obligations. The pinned revision is `6a2bfefd823bbe167fbbfcba13296899ea398afc`.
 [Pinned model card](https://huggingface.co/eleasm/IAT-ONNX/blob/6a2bfefd823bbe167fbbfcba13296899ea398afc/README.md) · [Published file revision](https://huggingface.co/eleasm/IAT-ONNX/commit/6a2bfefd823bbe167fbbfcba13296899ea398afc)
 

@@ -14,7 +14,7 @@ DESCRIPTOR = OperationDescriptor(
                                  FACIAL_FEATURES.key, preview_on_change=True)),
     requires=(EXPOSED_SKIN,), optional=(FACIAL_FEATURES,), changes_pixels=True,
     backends=("cpu", "directml", "cuda"), inference_runtime="onnxruntime",
-)
+    description="Reduce bright reflections on exposed skin with optional facial feature protection.")
 TILE_SIZE = 256
 
 

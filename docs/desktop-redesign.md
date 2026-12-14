@@ -1,4 +1,10 @@
-# Desktop workspace redesign proposal
+# Desktop workspace redesign proposal (historical)
+
+The [December desktop verification](verification/desktop-updates.md) records
+the current behavior. This earlier proposal includes superseded items.
+JPEG XL, PNG, TIFF and BMP exports have shipped alongside JPEG. U68 requires
+discarding the journal when the progress dialog closes. Continue belongs to
+the open batch. Per-photo pipeline overrides remain a proposal.
 
 Saved on 2026-11-18 for a later pass on milestone 5. The design centers on two
 photographer tasks: choosing images from a shoot and judging a change on one
@@ -10,7 +16,7 @@ to bring those workflows together as further capabilities arrive.
 The confirmed product constraints include PySide6 Qt Widgets on Windows 11,
 local processing, Natural and Beauty presets, all exposed skin across multiple
 people, whole-pipeline and individual-operation previews, and both batch
-schedules. JPEG is the initial export format. WebP, JPEG XL and AVIF come later.
+schedules. At the time of this proposal JPEG was the initial export format.
 The layout, shortcuts and rollout below are proposals. Per-photo overrides
 and queued GPU preview are proposed capabilities. Preset
 strengths, production models and acceptable portrait results still need

@@ -7,10 +7,12 @@ from ..pipeline.image_state import ContextEntry, ImageState, ImageStatistics
 
 LUMINANCE = ContextSpec("image.luminance", 1)
 STATISTICS = OperationDescriptor("analysis.image_statistics", 1, "Image statistics (reference)",
-                                 provides=(LUMINANCE,), inference_runtime="cpu", backends=("cpu",))
+                                 provides=(LUMINANCE,), inference_runtime="cpu", backends=("cpu",),
+    description="Measure brightness, clipping and the luminance histogram without changing the photo.")
 EXPOSURE = OperationDescriptor("core.exposure", 1, "Exposure (reference)",
     parameters=(Parameter("stops", "Exposure stops", 0, -3, 3, preview_on_change=True),), changes_pixels=True,
-    inference_runtime="cpu", backends=("cpu",))
+    inference_runtime="cpu", backends=("cpu",),
+    description="Adjust the whole photo by a fixed number of exposure stops.")
 
 
 class ReferenceOperation:

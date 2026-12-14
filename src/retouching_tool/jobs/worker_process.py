@@ -12,12 +12,16 @@ from threading import Event, Thread
 from ..application.batch import BatchService
 from ..application.job_service import JobControl, JobService
 from ..application.pipeline_service import PipelineService
+from ..diagnostics.job_issues import ACTIVITY_CODES
 from ..diagnostics.service import EventLogger, redact
 
 
 class WorkerDiagnostics(EventLogger):
     def __init__(self, stream, session_id, level, job_id, run_id):
-        super().__init__(session_id, level)
+        # Progress is needed even at warning-only verbosity. The parent applies
+        # the configured log level after updating the open batch.
+        self._activity_only = level in ("WARNING", "ERROR", "CRITICAL")
+        super().__init__(session_id, "INFO" if self._activity_only else level)
         self.stream, self.job_id, self.run_id = stream, job_id, run_id
         self._frames = Queue(maxsize=128)
         self._dropped = Counter()
@@ -28,6 +32,8 @@ class WorkerDiagnostics(EventLogger):
         self._writer.start()
 
     def emit(self, code, message, **context):
+        if self._activity_only and context.get("level", "INFO") == "INFO" and code not in ACTIVITY_CODES:
+            return
         context.update(job_id=self.job_id, worker_run_id=self.run_id)
         super().emit(code, message, **context)
 

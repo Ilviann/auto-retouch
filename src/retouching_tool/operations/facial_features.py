@@ -15,13 +15,15 @@ PUBLISHER = "https://huggingface.co/senty-au/face_landmarks_detector-ONNX"
 MODEL = ModelManifest(
     "mediapipe-face-mesh-v2", "float16-bundle-v1-onnx-opset17",
     (ModelFile("mediapipe/face_mesh_v2/model.onnx",
-               "7d6e82dee82a1dca5fbddb282b3cc74571833a530de317fc22ae325c3358beeb"),),
+               "7d6e82dee82a1dca5fbddb282b3cc74571833a530de317fc22ae325c3358beeb",
+               f"{PUBLISHER}/resolve/337d58218b5b1cc597ca3c67360880b920f6ce7b/onnx/model.onnx", 4_920_995),),
     ("cpu", "directml", "cuda"), PUBLISHER,
     f"Google FaceMesh V2 weights and the ONNX conversion are Apache-2.0: {PUBLISHER}#license",
 )
 DESCRIPTOR = OperationDescriptor(
     "analysis.protect_facial_features", 1, "Protect facial features", parameters=SCALING_PARAMETERS,
     requires=(FACE_REGIONS,), provides=(FACIAL_FEATURES,), model_refs=(MODEL.ref,), backends=MODEL.backends,
+    description="Mark eyes, eyebrows and lips for protection in later edits using detected faces.",
 )
 SIZE = 256
 # Closed paths along the MediaPipe Face Mesh eye, eyebrow and outer lip connections.

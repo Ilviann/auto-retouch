@@ -17,7 +17,7 @@ DESCRIPTOR = OperationDescriptor(
         Parameter("highlight_clip", "Highlight clipping (%)", 0.1, 0, 5, preview_on_change=True),
     ),
     changes_pixels=True, inference_runtime="onnxruntime", backends=("cpu", "directml", "cuda"),
-)
+    description="Find black and white points for each photo, with linked or separate color channels.")
 HISTOGRAM_BLOCK_PIXELS = 65_536
 MIN_SPAN = 8  # Avoid stretching a few sRGB codes of noise across the entire display range.
 

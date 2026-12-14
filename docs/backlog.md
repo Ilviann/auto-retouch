@@ -53,10 +53,11 @@ identified in their design documents.
 | 5. Local diagnostics reports | U30–U32 | Implemented. Export a redacted ZIP of available session or saved-job events, runtime and settings evidence, and coverage notes. [Evidence](verification/desktop-diagnostics.md). |
 | 5. Modal stage comparison and tuning | U09, U16, U17, U32, U50 | Implemented. Select one thumbnail and compare a stage against the source or its upstream input. Tune draft parameters with automatic or explicit refresh, then save or discard. Previews run in memory without a destination and discard their images on close. [Evidence](verification/desktop-workspace.md#modal-stage-comparisons). |
 | 5. Remaining photo preview workflow | U17, U31, U32, U58, U59 | Full-resolution detail inspection is implemented in all photo and stage previews. Queued GPU previews remain pending. [Desktop evidence](verification/desktop-workspace.md) |
-| 5. Desktop workspace redesign | U03, U06, U09–U20, U30–U41, U44–U45, U48 | Deferred proposal. Use the [workspace design and review walkthroughs](desktop-redesign.md) when planning the later desktop pass. |
+| 5. Desktop workspace redesign | U03, U06, U09–U20, U30–U41, U44–U45, U48 | The [workspace design and review walkthroughs](desktop-redesign.md) are historical proposals. See the desktop updates below for the implemented workflow and remaining acceptance checks. |
 | Product identity alignment | U35, U47 | Auto ReTouch and Neyrome appear in runtime/UI/CLI and source package metadata. Verified JPEG provenance records Auto ReTouch and the application version while retaining source photographer credits. |
 | 6. Distribution and target-hardware acceptance | U01, U07, U21–U29, U42 | Pending: release dependency/license audit, asset provisioning instructions, offline full workflow, minimum 6 GB NVIDIA/16 GB RAM approximately 500-photo acceptance. |
-| 5. Remaining diagnostics and maintenance | U30, U49 | Lower priority. Grouped batch warning summaries remain pending. |
+| 5. Desktop updates | U14, U15, U38, U68–U72, U85–U87 | Implemented. Photo choices, pins, reversible editing, sample comparisons, on-demand model installation, missing destination creation, grouped job causes, failed photo selection and verified export inspection. [Evidence](verification/desktop-updates.md). |
+| 5. Remaining diagnostics and maintenance | U30, U49 | Lower priority. Continue testing report completeness under storage pressure. |
 
 Ordinary app verification uses the existing DirectML environment. Setup tests and
 backend changes are allowed only for setup-script improvements or bug fixes.

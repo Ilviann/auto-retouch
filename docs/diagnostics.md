@@ -2,8 +2,8 @@
 
 Logging must make warnings, failures, and unexpected processing results useful
 for product improvement and bug investigation. Bootstrap logging, batch worker
-delivery, desktop log search, and local report export are implemented. Grouped
-batch summaries remain planned.
+delivery, desktop log search, grouped batch summaries and local report export
+are implemented.
 
 Milestone 3a emits pipeline command failures, asset-unavailable/recovered and
 context-blocked events. Stage sessions emit preparation, completion, release and
@@ -64,6 +64,9 @@ worker run ID, originating process ID, and job/image/stage context. The parent
 drains events in the background and writes them through the session's existing
 log writer. The worker queue reserves space for warnings and errors. Overflow
 reports dropped counts and sends warnings/errors to stderr as a fallback.
+Current activity events can reach the open batch even at Warning, Error or
+Critical verbosity. The session writer still applies the configured threshold
+before persisting events.
 The parent captures the last 8 KiB of stderr and indicates truncation.
 `WORKER_EXITED` reports an unexpected exit code and the last observed image
 and stage where available. `WorkerOutcome` exposes incomplete diagnostic delivery
@@ -108,7 +111,11 @@ Bootstrap/config-error fallback is `<app-root>/logs`. If this directory fails,
 use the console and memory with an explicit `LOG_WRITE_FAILED`; no successful
 persistence is claimed. A failed configured log path is also shown in startup
 notices. Retention acts only on owned UUID-named JSONL files; retention failures
-are distinct from write failures. Bootstrap logging is synchronous. Worker log
+are distinct from write failures. The writer flushes each event and tracks the
+bytes left in the measured directory allowance. It checks the folder on open,
+after a settings change and whenever the allowance is exceeded. During steady
+traffic it also checks once per second for expired files or changes by other
+sessions. Bootstrap logging is synchronous. Worker log
 delivery and persistence run in background threads.
 
 Before Python or the installed package can run, CMD scripts record fixed codes in
@@ -276,6 +283,27 @@ preserves the original logs and any file already at the chosen destination.
 report when a saved journal cannot be read. Export errors include the output
 path, job ID when applicable, and technical cause. See
 [desktop diagnostics verification](verification/desktop-diagnostics.md).
+
+## Desktop review and model installation
+
+The open job monitors `JOB_SOURCE_LOADING`, `STAGE_IMAGE_STARTED` and
+`JOB_EXPORT_STARTED` for current activity. The journal remains authoritative
+for committed progress. For warnings and errors with photo IDs, the temporary
+report indexes distinct affected photos by severity, event code and stage.
+The UI index is limited to 512 groups and 65,536 associations. Each row uses
+the first message for that photo and cause, capped at 512 characters. The detailed
+report continues recording events when the index fills. Closing a nonterminal
+batch asks before discarding progress and the report. A verified comparison
+checks the input identity and the committed export receipt. File changes
+produce a diagnostic and prevent display of a misleading comparison.
+
+Model transfers record start, cancellation, verification and errors with
+model reference and path. Network and filesystem failures preserve their
+underlying exceptions. A failed transfer does not substitute another checkpoint.
+Failures restoring or saving choices, exporting observations or creating
+output folders surface in the workspace or batch report. Photographer notes
+are stored separately in local state and an optional text export. They are
+excluded from routine diagnostics reports.
 
 ## Acceptance evidence
 

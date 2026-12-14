@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+from retouching_tool import __version__
 from retouching_tool.diagnostics.service import Diagnostics
 from retouching_tool.errors import RetouchingError
 from retouching_tool.operations.reference import LUMINANCE
@@ -52,7 +53,8 @@ class ArtifactTests(unittest.TestCase):
             fingerprint({}), fingerprint({"image.luminance": asdict(LUMINANCE)}), 42)
 
     def run_stage(self, stage, state):
-        runtime = replace(self.runtime, stage=stage)
+        descriptor = self.registry.descriptor(stage.operation, stage.operation_version)
+        runtime = replace(self.runtime, stage=stage, backend=descriptor.execution_backend(self.runtime.backend, None))
         with StageSession(self.registry, self.catalog, runtime) as session:
             return session.process(state, image_id="image-1")
 
@@ -87,7 +89,7 @@ class ArtifactTests(unittest.TestCase):
             self.assertEqual(tiff.pages[0].dtype, np.dtype("float32"))
             self.assertEqual(tiff.pages[0].compression, 1)
             self.assertEqual(tiff.pages[0].shape, state.pixels.shape)
-            self.assertEqual(tiff.pages[0].tags["Software"].value, "Auto ReTouch 0.1.0")
+            self.assertEqual(tiff.pages[0].tags["Software"].value, f"Auto ReTouch {__version__}")
         self.assertEqual(tifffile.imread(path).tobytes(), state.pixels.tobytes())
 
     def test_no_exif_or_profile_remains_empty(self):

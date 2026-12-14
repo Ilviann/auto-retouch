@@ -25,10 +25,15 @@ frozen with tuple members; a pipeline preflight returns an independent snapshot.
 Imports are bounded to 1 MiB, 64 JSON nesting levels, 256 stages, 200-character
 names and 100-character IDs.
 
-The headless service implements add/remove/reorder, enable, numeric parameter
-changes, explicit save/load and autosave. Structurally invalid imports and failed
+The headless service implements add, remove, reorder, duplicate, parameter reset,
+enable, edit, explicit save/load and autosave. Undo and redo retain up to 50
+immutable edits in memory. Loading or creating a pipeline clears history. A
+model failure forces affected stages off even during history restoration.
+Ordinary edits can reuse a digest for the same unchanged local file. Explicit
+rechecks, job preflight and model preparation perform fresh verification.
+Structurally invalid imports and failed
 atomic autosaves leave the current editor snapshot and previous file intact.
-The Qt Pipeline tab exposes those commands in milestone 5b. It adds operations
+The Qt pipeline panel exposes these commands. It adds operations
 from the registry with independent stage IDs and descriptor defaults. Each card
 supports moving, removing, toggling and editing the stage. Open and Save exchange
 portable JSON files, and the batch setup summary follows the current editor.
@@ -37,7 +42,8 @@ See [desktop pipeline evidence](verification/desktop-pipeline.md).
 Pipeline preflight checks operations, assets, and context. Batch execution also
 requires destination, path, and disk validation.
 The application catalog includes `core.auto_exposure` version 1. It is an
-independently editable CPU stage with strength and a maximum correction in stops.
+independently editable stage with strength and a maximum correction in stops.
+It measures brightness and runs its tone curve on the prepared ONNX Runtime device.
 Place it before an analysis stage to measure the exposure-corrected pixels. See the
 [stage catalog](stages.md#initial-stage-catalog-and-image-state) for its tonal
 behavior and provisional defaults.
@@ -230,10 +236,10 @@ editor and future jobs; an active job keeps its snapshot. If an asset needed by 
 active job disappears, handle the actual failure explicitly rather than silently
 dropping the stage for subsequent images.
 
-Use **Settings → Open model page in browser** to visit the publisher. The model catalog provides the
-publisher URL, version and expected file identities. Download the required files
-and place them at the paths shown on the card under the configured model folder
-(`models/` by default). Select **Settings → Check required model files** to verify the installed files locally.
+Use **AI models…** to review and download missing publisher files. For manual
+installation, use **Settings → Open model page in browser** and copy the
+required paths from the card or model details. The checkpoint root defaults
+to `models/`. **Settings → Check required model files** verifies the installed files locally.
 
 ## Preview meaning
 
@@ -244,6 +250,7 @@ and place them at the paths shown on the card under the configured model folder
 | Stage card **Preview** | Compare the normalized source against the selected stage's result on that source | Isolate one operation and tune its parameters. |
 | Stage card **Preview in pipeline** | Compare the result of the preceding enabled stages against the result after applying the selected stage | Inspect the operation with its upstream changes and analysis context. |
 | Context analysis | Run selected analysis and display region/mask overlays or measurements | Inspect output even when pixels are unchanged. |
+| Verified export | Reopen the original and a completed output after receipt and hash validation | Inspect the actual encoded result without rerunning the pipeline. |
 
 For every pixel-changing stage, select **Show affected pixels** to tint its edited
 pixels pink over its input. A pixel is highlighted when any working RGB channel
@@ -271,15 +278,20 @@ user selects **Preview changes**. Automatic renders use a fixed-size footer bar
 that stays visible between updates. Stages with manual parameters open a
 window-modal progress panel on their initial render and on **Preview changes**.
 Both bars animate while rendering because the renderer reports completion only.
-Only the latest requested settings can update
-the panes. **Save** on close commits the draft through the editor and last-used
-pipeline persistence. **Discard** closes the comparison and **Cancel** keeps it open.
+Only the latest requested settings can update the panes. **Previous** and
+**Next** use the current draft on each new photo and request fresh resize
+approval where required. Pinned photos can be inspected even if excluded.
+**Apply to pipeline** commits one shared stage edit. **Revert draft** returns to
+the last applied settings. With further changes, closing offers **Save**,
+**Discard** or **Cancel**. The neutral picker reveals the input in Overlay.
 
 Originals and thumbnails use local orientation and color conversion. Processing
 previews run at full working resolution on the desktop command thread while the
 batch worker is idle. Neural previews also take the batch runner lock across
-processes. The stage comparison retains one validated input in memory
-for the duration of the dialog. The service supplies full-resolution sRGB bytes
+processes. The stage comparison retains one validated input and, when the
+combined float RGB buffers fit in 768 MiB, one blended result for display-mode
+changes. No comparison survives navigation to another photo or closing the
+window. The service supplies full-resolution sRGB bytes
 for inspection and a 1,600-pixel overview for large images. Available luminance
 measurements accompany the result. The person
 foreground stage comparison tints the detected region in its result pane. See
@@ -289,8 +301,13 @@ Both stage actions explicitly run the selected available operation, including
 a manually disabled operation. Earlier stages in **Preview in pipeline** and all
 stages in the whole-pipeline preview honor their enable flags. If an isolated
 stage requires upstream analysis, the dialog directs the user to **Preview in
-pipeline** and identifies the dependency. Unavailable stages show recovery actions
-on their cards.
+pipeline** and identifies the dependency before rendering. If no compatible
+output is available, the dialog can locate a disabled or misplaced producer
+or show the matching catalog entry. The preview scope changes only by request.
+Targets identify the latest compatible enabled producer. Without optional face
+regions an Alibaba stage can act on the whole image. An available detection
+result with zero faces skips that face edit. Unavailable stages show recovery
+actions on their cards.
 Use optional cached context only when its coordinate and pixel dependencies are
 compatible with the preview input. Do not apply a later-stage mask to an original
 image merely because their dimensions match.

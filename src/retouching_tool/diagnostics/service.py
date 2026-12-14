@@ -93,6 +93,8 @@ class Diagnostics(EventLogger):
         self.stream = None
         self._size = 0
         self._part = 0
+        self._retention_remaining = 0
+        self._retention_deadline = 0
         self._open()
 
     def _set_level(self, level):
@@ -133,6 +135,7 @@ class Diagnostics(EventLogger):
             if path.stat().st_mtime < cutoff or total > self.settings.max_total_mb * 1_000_000:
                 path.unlink()
                 total -= size
+        self._retention_remaining = self.settings.max_total_mb * 1_000_000 - total
 
     def _open(self):
         try:
@@ -140,6 +143,8 @@ class Diagnostics(EventLogger):
             self._apply_retention()
             self.stream = self.path.open("a", encoding="utf-8")
             self._size = self.path.stat().st_size
+            # Include the open file in the next measurement even on a newly created path.
+            self._retention_deadline = 0
         except OSError as exc:
             self._fallback(exc)
 
@@ -149,6 +154,8 @@ class Diagnostics(EventLogger):
         except OSError as exc:
             self.failure = f"LOG_RETENTION_FAILED: Cannot enforce diagnostic retention in {self.path.parent}: {redact(str(exc))}"
             self._console(self.failure)
+            self._retention_remaining = 0
+        self._retention_deadline = time.monotonic() + 1
 
     def receive(self, event, encoded):
         """Persist a validated worker event with its original timestamp and process ID."""
@@ -202,7 +209,7 @@ class Diagnostics(EventLogger):
         if self.stream is None:
             return
         try:
-            size = len((encoded + "\n").encode("utf-8"))
+            size = len(encoded.encode("utf-8")) + len(os.linesep)
             if self._size + size > self.settings.max_file_mb * 1_000_000:
                 self.stream.close()
                 self._part += 1
@@ -213,7 +220,12 @@ class Diagnostics(EventLogger):
             self.stream.write(encoded + "\n")
             self.stream.flush()
             self._size += size
-            self._apply_retention()
+            # The worker can emit a burst of events per photo. Count every local byte,
+            # then rescan for age and writes from other sessions at most once per second
+            # unless the measured budget is exhausted or the active log rotates.
+            self._retention_remaining -= size
+            if self._retention_remaining < 0 or time.monotonic() >= self._retention_deadline:
+                self._apply_retention()
         except OSError as exc:
             self._fallback(exc)
 

@@ -23,7 +23,7 @@ from ..pipeline.definition import StageDefinition
 from ..pipeline.executor import StageRuntime, StageSession
 from ..pipeline.validation import validate_pipeline
 from ..storage.artifacts import ArtifactStore, fingerprint
-from ..storage.batch_paths import current_file_stamp, file_identity, output_path, resolve_folder, stamp_and_hash
+from ..storage.batch_paths import current_file_stamp, output_path, resolve_folder, stamp_and_hash
 from .batch import BASE_SCRATCH_BYTES, BatchService, ExistingOutputs, SourceIndex, SourceRoot, volume_budgets
 from .staged_jobs import StagedRunner, validate_staged_progress
 
@@ -263,9 +263,10 @@ class JobService:
                 versions["pillow-jxl-plugin"] = require_jxl()
             if any(item.path.suffix.lower() == ".dng" for item in inputs):
                 versions.update(dng_versions())
+            destination_identity = self.batch.prepare_destination(index, plan, job_id)
             snapshot = JobSnapshot(job_id, index.index_id, index.recursive,
                                    tuple((root.path, root.identity) for root in index.roots), plan.destination,
-                                   file_identity(plan.destination.stat()), plan.scratch, self.pipeline.checkpoints.resolve(),
+                                   destination_identity, plan.scratch, self.pipeline.checkpoints.resolve(),
                                    self.pipeline.backend, definition, settings,
                                    versions,
                                    model_manifests(definition, self.pipeline.catalog), skipped, tuple(inputs), plan.mode,
@@ -306,6 +307,29 @@ class JobService:
         with open_journal(self.folder_for(job_id), job_id) as journal:
             job = self._load(journal, job_id)
             return job, self._status(journal, job)
+
+    def verified_export(self, job_id, image_id):
+        """Check the committed file against its receipt, without invoking publication or recovery."""
+        try:
+            with open_journal(self.folder_for(job_id), job_id) as journal:
+                job = self._load(journal, job_id)
+                status, rows = journal.accounting()
+                for item, row in zip(job.inputs, rows, strict=True):
+                    if item.image_id != image_id:
+                        continue
+                    if status not in TERMINAL or row["status"] != "completed":
+                        break
+                    check_destination(job)
+                    self._check_source(item)
+                    output, _ = output_path(job.destination, job.output_relative(item), allow_existing=True)
+                    receipt = PreparedExport.parse(row["receipt"])
+                    receipt.verify(output)
+                    return item, output, receipt
+                raise RetouchingError("JOB_EXPORT_REQUIRED", "Choose a verified export from a finished batch.")
+        except Exception as exc:
+            self._emit(job_id, getattr(exc, "code", "JOB_EXPORT_READ_FAILED"), str(exc), level="ERROR",
+                       image_id=image_id, exc_info=True)
+            raise
 
     def cancel_remaining(self, job_id) -> JobStatus:
         """Cancel a saved job at its current boundary and retire its finished checkpoints."""
@@ -357,7 +381,7 @@ class JobService:
     def _validate_run(self, job):
         check_destination(job)
         index = SourceIndex(job.index_id, job.recursive, tuple(SourceRoot(*root) for root in job.roots), ())
-        _, scratch, _ = BatchService(job.scratch, self.diagnostics).validate_folders(index, job.destination)
+        _, _, scratch, _ = BatchService(job.scratch, self.diagnostics).validate_folders(index, job.destination)
         if scratch != job.scratch:
             raise RetouchingError("JOB_FOLDER_CHANGED", "The frozen scratch folder resolves elsewhere. Restore it before resuming.")
         if (job.backend != self.pipeline.backend or
@@ -496,7 +520,9 @@ class JobService:
             journal.prepared(item.image_id, receipt.encode(), runtime.diagnostics.warnings)
 
         output = prepare_parent(job, item)
-        export_image(load_state(), output, settings=job.settings, pipeline_sha256=job.pipeline_sha256,
+        state = load_state()
+        runtime.emit("JOB_EXPORT_STARTED", "Encoding and verifying the final image")
+        export_image(state, output, settings=job.settings, pipeline_sha256=job.pipeline_sha256,
                     runtime=runtime, before_publish=prepare_receipt, replace_stamp=item.replace_stamp)
         journal.complete(item.image_id)
         self._emit(job.job_id, "JOB_IMAGE_COMPLETED", "Committed the verified export", image_id=item.image_id,
@@ -504,6 +530,7 @@ class JobService:
 
     def _decode(self, item, runtime):
         self._check_source(item)
+        runtime.emit("JOB_SOURCE_LOADING", "Reading the original photo")
         state = decode_source(item.path, source_id=item.image_id, runtime=runtime, expected_sha256=item.sha256)
         self._check_source(item)
         return state

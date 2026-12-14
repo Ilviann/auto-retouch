@@ -9,8 +9,8 @@ pipeline validation and reference-stage cards. The headless application service
 supports sequential and staged job execution and recovery, including execution in
 a worker subprocess. The worker uses the environment interpreter and both backends
 recorded by setup. The Qt desktop window exposes batch setup and
-saved-job controls. The foreground and Alibaba retouching stages resolve manually
-installed, checksum-verified checkpoints from the configured model folder. See the
+open-batch controls. Neural stages use locally installed, checksum-verified
+checkpoints from the configured model folder. See the
 [runtime evidence](verification/runtime-foundation.md) and
 [desktop batch evidence](verification/desktop-batch.md).
 
@@ -209,16 +209,29 @@ checkbox, destination, processing mode, active export format and each format's
 options from `state.json`. The first launch uses the setup defaults. A new
 batch rechecks the destination and asks how to handle existing outputs.
 
+The desktop stores theme, thumbnail size and photo choices separately from
+pipeline JSON. Each group of choices belongs to a normalized set of source
+paths and a recursion setting. The five most recent groups can be restored.
+An unchanged path also needs matching filesystem identity, size and modification
+time. New and replaced photos start included, unpinned and without review notes.
+The scan summary identifies additions, removals and changed files. **Save notes…**
+writes a separate local text review with paths. This file may be sensitive.
+
 Resolve relative CLI file/directory paths against the caller's working directory.
 Resolve an explicit configuration-file path the same way. Paths inside that file
 follow the configuration rules below.
 
-For explicit JPEG inputs, use each containing folder as a source location for
+For explicit photo inputs, use each containing folder as a source location for
 destination validation. For folder inputs, honor the UI recursion setting. Combine
 and deduplicate resolved inputs. A destination must satisfy the source relationship
 rules for every input root. Preserve relative paths within each root; when multiple
 roots would collide, use deterministic root namespaces or require an explicit
 collision resolution before processing. Do not silently flatten or overwrite.
+
+**Use Exports** fills the output field with an editable child directory when
+one source root is indexed and recursion is off. Type another name or an
+entire missing path if needed. Preflight checks the nearest existing parent
+and its volume. Only an approved start creates missing directories.
 
 ## Machine-local configuration
 
@@ -277,9 +290,17 @@ The default file is `<app-root>\config.json`, with a versioned
   a structurally valid pipeline still opens. An invalid/unavailable asset prevents
   stage activation and preview until recovery. Revalidate after checkpoint-root
   changes; folder configuration never causes an automatic checkpoint download.
-- Open model page leads to the publisher. The user downloads the specified
-  version, places the files at the reported destination paths, and uses Recheck
-  to validate the local installation. Backend selection remains setup-only.
+- **AI models…** shows all distinct models for the active operation catalog.
+  Checking the inventory is local. **Download** requests only the missing files
+  for that model. A single background worker processes explicitly queued transfers.
+  Each transfer uses the registered HTTPS URL, a publisher host check, bounded
+  chunks and a 20-second socket timeout. Canceling stops the transfer at the
+  next read boundary. The app verifies the expected byte count and SHA-256
+  before publishing files, preserves existing files and rechecks the installed
+  files. Installation never turns a stage back on.
+- **Details** provides the version, exact paths, publisher page and manual
+  installation information. **Recheck all** verifies local installations.
+  Selecting backends remains exclusive to setup.
 - Validate scratch writeability, free space, and source relationships before
   processing. Changing the setting affects future jobs; existing jobs retain
   their recorded artifact locations so recovery/cleanup can find them.

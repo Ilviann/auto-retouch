@@ -456,8 +456,10 @@ class WorkerTests(unittest.TestCase):
         event = next(event for event in self.persisted_records()
                      if event["code"] == "JOB_RUNNER_BUSY" and event.get("worker_run_id") == run.run_id)
         self.assertEqual(event["job_id"], job_id)
-        self.assertIn("PermissionError", event["exception"])
-        self.assertIn("msvcrt.locking", event["exception"])
+        # A fresh workspace uses the transient lock. Byte-range locking is for legacy journals.
+        self.assertIn("FileExistsError", event["exception"])
+        self.assertIn("exclusive_file", event["exception"])
+        self.assertIn("JOB_RUNNER_BUSY", event["exception"])
 
     def test_launch_failure_has_cause_and_can_be_retried(self):
         job_id = self.create("sequential")

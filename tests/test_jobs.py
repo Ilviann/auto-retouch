@@ -2,7 +2,7 @@
 
 import errno
 import hashlib
-from io import StringIO
+from io import BytesIO, StringIO
 import os
 from pathlib import Path
 import subprocess
@@ -18,6 +18,7 @@ from retouching_tool.application.job_service import JobControl
 from retouching_tool.application.service import ApplicationService
 from retouching_tool.cli import LaunchOptions
 from retouching_tool.config import load_config
+from retouching_tool.diagnostics.job_issues import JobIssues
 from retouching_tool.diagnostics.service import Diagnostics
 from retouching_tool.errors import RetouchingError
 from retouching_tool.imaging.export_settings import BmpSettings, JpegSettings, JxlSettings, PngSettings, TiffSettings, parse_settings
@@ -68,6 +69,38 @@ class JobTests(unittest.TestCase):
     def create(self, **options):
         index = self.app.batch_service.index((self.source,), recursive=True)
         return self.jobs.create(index, self.destination, **options)
+
+    def test_issue_groups_count_unique_images_and_preserve_photo_specific_messages(self):
+        issues = JobIssues("job", BytesIO())
+        event = dict(job_id="job", timestamp="fixture", severity="WARNING", code="LIGHTING",
+                     stage_instance_id="correct")
+        for image in ("a", "b", "b"):
+            issues.record(dict(event, image_id=image, message=f"Check {image}.jpg"))
+        group, = issues.groups()
+        self.assertEqual(group.image_ids, {"a", "b"})
+        self.assertEqual(issues.groups("b")[0].example, "Check b.jpg")
+        self.assertEqual(issues.count, 3)
+        issues.record(dict(event, stage_instance_id="next", image_id="b", message="more"))
+        self.assertEqual(len(issues.groups("b")), 2)
+        self.assertEqual(len(issues.groups("a")), 1)
+        self.assertFalse(issues.groups("c"))
+
+    def test_create_missing_destination_after_preflight(self):
+        source = self.jpeg("Studio.jpg")
+        original = source.read_bytes()
+        index = self.app.batch_service.index((self.source,))
+        for mode in ("sequential", "staged"):
+            target = self.source / "Exports" / mode
+            with patch("retouching_tool.application.batch.create_directory_chain", side_effect=PermissionError("denied")):
+                with self.assertRaises(RetouchingError) as error:
+                    self.jobs.create(index, target, mode=mode)
+            self.assertEqual(error.exception.code, "DESTINATION_CREATE_FAILED")
+            self.assertFalse(target.exists())
+            job_id = self.jobs.create(index, target, mode=mode)
+            self.assertTrue(target.is_dir())
+            self.assertEqual(self.jobs.run(job_id).status, "completed")
+            self.assertTrue((target / source.name).is_file())
+            self.assertEqual(original, source.read_bytes())
 
     def interrupted_worker(self, job_id, boundary):
         script = """
@@ -228,6 +261,10 @@ with fault:
                 job = self.jobs.run(self.create(settings=settings))
                 self.assertEqual(job.status, "completed")
                 output = job.images[0].output
+                pair = self.jobs.verified_export(job.job_id, job.images[0].image_id)
+                preview = self.app.preview_service.exported_pair(job.job_id, *pair, "compare-export")
+                self.assertEqual(preview.result_caption, "Verified export")
+                self.assertEqual(preview.original, preview.result)
                 output.rename(imports / (settings.format + output.suffix.upper()))
         photos = tuple(imports.iterdir())
         self.app.startup(LaunchOptions(photos, None, None), "directml")

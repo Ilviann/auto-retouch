@@ -1,5 +1,9 @@
 # Desktop batch workflow
 
+This records the original milestone. See [desktop updates](desktop-updates.md)
+for current selection restoration, destination creation, disposal confirmation
+and verified export inspection.
+
 Milestone 5a connects the Qt Widgets desktop to the existing JPEG index,
 batch preflight, saved jobs and worker process.
 

@@ -28,7 +28,13 @@ def runtime_versions(backend, pytorch_backend=None):
 
 def model_manifests(pipeline, catalog):
     refs = sorted({stage.model_ref for stage in pipeline.stages if stage.enabled and stage.model_ref is not None})
-    return tuple(asdict(catalog.manifest(ref)) for ref in refs)
+    # Provisioning details can change without altering a frozen checkpoint identity.
+    manifests = []
+    for ref in refs:
+        model = catalog.manifest(ref)
+        manifests.append({**asdict(model), "files": tuple(
+            {"relative_path": item.relative_path, "sha256": item.sha256} for item in model.files)})
+    return tuple(manifests)
 
 
 def _absolute(value):

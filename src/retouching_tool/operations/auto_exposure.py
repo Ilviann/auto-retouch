@@ -16,7 +16,7 @@ DESCRIPTOR = OperationDescriptor(
     ),
     changes_pixels=True,
     inference_runtime="onnxruntime", backends=("cpu", "directml", "cuda"),
-)
+    description="Measure brightness and apply one global tone curve with a limit in exposure stops.")
 
 STRIP_ROWS = 64
 HISTOGRAM_BINS = 1024

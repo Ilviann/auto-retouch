@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 
 from .assets import AssetIssue
 from .definition import PipelineDefinition, StageDefinition
+from .guidance import guidance
 
 
 @dataclass(frozen=True)
@@ -26,12 +27,17 @@ class PipelineStatus:
         return not any(s.stage.enabled and (s.issues or s.dependency_errors) for s in self.stages)
 
 
-def validate_pipeline(definition, registry, catalog, checkpoints, backend, pytorch_backend=None):
+def validate_pipeline(definition, registry, catalog, checkpoints, backend, pytorch_backend=None, *, edit=False):
     available, statuses, stages = {}, [], []
+    checked = {}
+    seen = {}
     for original in definition.stages:
         desc = registry.descriptor(original.operation, original.operation_version)
         device = desc.execution_backend(backend, pytorch_backend)
-        issues = catalog.check(original.model_ref, checkpoints, device)
+        key = original.model_ref, device
+        if key not in checked:
+            checked[key] = catalog.check(original.model_ref, checkpoints, device, edit=edit, seen=seen)
+        issues = checked[key]
         if device not in desc.backends:
             issues += (AssetIssue("OPERATION_BACKEND_UNSUPPORTED", f"{desc.title} does not support the prepared {desc.inference_runtime} device {device}"),)
         stage = replace(original, enabled=False) if issues else original
@@ -39,7 +45,7 @@ def validate_pipeline(definition, registry, catalog, checkpoints, backend, pytor
         if stage.enabled:
             for required in desc.active_required_inputs(stage):
                 if available.get(required.key) != required:
-                    errors.append(f"{required.key} version {required.version} requires a compatible enabled producer before {stage.id}; add/enable/reorder its analysis stage")
+                    errors.append(f"{required.key} v{required.version} is required before #{len(stages) + 1} {desc.title}.")
             if not errors:
                 if desc.changes_geometry:
                     available.clear()
@@ -47,4 +53,8 @@ def validate_pipeline(definition, registry, catalog, checkpoints, backend, pytor
         state = "unavailable" if issues else "blocked" if errors else "ready" if stage.enabled else "skipped"
         statuses.append(StageStatus(stage, desc.title, state, issues, tuple(errors), catalog.publisher_url(stage.model_ref)))
         stages.append(stage)
+    for index, item in enumerate(statuses):
+        if item.dependency_errors:
+            fix = guidance(statuses, registry, index).fix
+            statuses[index] = replace(item, dependency_errors=(*item.dependency_errors, fix))
     return PipelineStatus(replace(definition, stages=tuple(stages)), tuple(statuses))

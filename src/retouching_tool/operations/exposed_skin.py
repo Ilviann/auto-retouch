@@ -15,12 +15,14 @@ PUBLISHER = "https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX"
 MODEL = ModelManifest(
     "selfie-multiclass-256x256-onnx", "float32-v1-opset17",
     (ModelFile("selfie-multiclass-256x256/model.onnx",
-               "35ec1ecd9ee7f85073c99c00020b7f6751b69506eeacf683bc8665f6117f85b0"),),
+               "35ec1ecd9ee7f85073c99c00020b7f6751b69506eeacf683bc8665f6117f85b0",
+               f"{PUBLISHER}/resolve/6db8421a7150ac20558f2c24675078eb3a1a04d0/onnx/model.onnx", 16_454_560),),
     ("cpu", "directml", "cuda"), PUBLISHER,
     f"The conversion publisher explicitly identifies the Google weights as Apache-2.0: {PUBLISHER}#license",
 )
 DESCRIPTOR = OperationDescriptor("analysis.exposed_skin", 1, "Exposed Skin Mask",
-    parameters=SCALING_PARAMETERS, provides=(EXPOSED_SKIN,), model_refs=(MODEL.ref,), backends=MODEL.backends)
+    parameters=SCALING_PARAMETERS, provides=(EXPOSED_SKIN,), model_refs=(MODEL.ref,), backends=MODEL.backends,
+    description="Mark exposed body and face skin for later edits. Review the mask on every subject.")
 SIZE = 256
 
 

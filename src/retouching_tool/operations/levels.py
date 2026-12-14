@@ -22,7 +22,7 @@ DESCRIPTOR = OperationDescriptor(
     ordered_parameter_pairs=(("input_black", "input_white"),),
     input_histogram=True,
     changes_pixels=True, inference_runtime="onnxruntime", backends=("cpu", "directml", "cuda"),
-)
+    description="Set shadow, midtone and highlight levels manually for RGB or an individual channel.")
 
 
 def levels_graph(channel, input_black, input_white, gamma, output_black, output_white):

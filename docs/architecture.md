@@ -391,7 +391,12 @@ Whole-pipeline and stage comparisons use the shared operation registry. The Qt
 stage dialog manages draft parameters and saves them with the headless editor
 command. The preview service reuses one validated stage input per open dialog,
 including upstream context for a stage comparison with preceding operations.
-The preview window releases its display images and cached input when it closes.
+Within a 768 MiB combined float-buffer budget the comparison also retains the
+latest blended result. The key covers the indexed source identity, backend pair,
+model manifests and checkpoint root, resolved upstream stages, selected settings
+and resize approvals. Larger photos retain the input and recompute the result
+as needed. Changing photos or closing the dialog releases the cached comparison.
+Pins, counts of settings viewed and review notes never store full image buffers.
 Serialize future queued GPU preview work
 with batch inference instead of loading another neural stack alongside it.
 By default, defer GPU preview requests until an image boundary in sequential mode
@@ -408,6 +413,15 @@ errors do not silently select another pipeline. A structurally valid pipeline wi
 missing model files opens with those stages off and their card errors visible.
 Revalidate required context dependencies before running the remaining enabled
 sequence. The [Pipeline contract](pipeline.md) defines recovery and job snapshots.
+
+`application/curation.py` matches photo choices independently of disposable job
+IDs. The same source set and recursion flag select a group in `state.json`.
+Within it, hashed paths and file stamps guard against stale choices.
+`application/models.py` discovers models from non-retired operation descriptors.
+The model manifest is the only source of download URLs, lengths and digests.
+Transfer progress uses immutable plain-Python records. The Qt adapter owns
+the queue, cancellation and indicators. Provisioning details and editor copy
+are excluded from frozen model and processing contract fingerprints.
 
 ## Folder and artifact validation
 
@@ -430,7 +444,8 @@ input manifest and skips directory links by default.
 Preserve relative input paths under destination. Validate each planned export
 against original inputs and output collisions. A writable destination is required
 for batch runs. Preview rendering uses the selected source and works in memory.
-Folder selection checks the destination root and available space. At batch start,
+Folder selection checks the nearest existing parent of the destination root,
+its filesystem identity, write access and available space. At batch start,
 preflight validates nested export parents, blocks descendant reparse points and
 rejects conflicts between planned paths. For existing regular output files it
 offers one decision covering the listed files. Stopping leaves the batch unstarted.
@@ -438,6 +453,9 @@ Skipping records terminal skipped rows and budgets only the remaining photos.
 Overwrite approval applies to the reviewed targets in the frozen job. Start-time
 write probes use the existing parent of each required directory. The execution
 layer creates export subdirectories and a missing scratch root as needed.
+After approvals and input hashing, the job service creates a missing destination
+one directory at a time, rejects replacement parents and reparse points, and
+revalidates folder relationships before freezing the destination identity.
 
 The temporary root holds dedicated application-owned job directories. Place job
 scratch outside the scanned source tree so it cannot become an input. Validate

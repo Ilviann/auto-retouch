@@ -15,6 +15,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image, ImageCms, JpegImagePlugin, TiffImagePlugin
 
+from retouching_tool import __version__
 from retouching_tool.diagnostics.service import Diagnostics
 from retouching_tool.errors import RetouchingError
 from retouching_tool.imaging.exif import MAKER_NOTE, Entry, read_exif, write_exif
@@ -31,7 +32,7 @@ from retouching_tool.pipeline.registry import reference_registry
 from retouching_tool.storage.artifacts import ArtifactIdentity, ArtifactStore, fingerprint
 
 HASH = "7" * 64
-SOFTWARE = "Auto ReTouch 0.1.0"
+SOFTWARE = f"Auto ReTouch {__version__}"
 ROOT = Path(__file__).resolve().parents[1]
 IPTC = b"\x1c\x02\x78\x00\x04note"
 XMP = b"""<x:xmpmeta xmlns:x="adobe:ns:meta/">

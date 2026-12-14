@@ -351,6 +351,100 @@ class DesktopBatchTests(unittest.TestCase):
         self.assertEqual(photo.position.text(), position)
         self.assertEqual(grid.currentItem().checkState(), Qt.CheckState.Unchecked)
 
+    def test_choices_pins_notes_and_filters_match_files_on_restart(self):
+        from retouching_tool.ui.qt.photo_review import PhotoReview
+        photo = self.source / "b.jpg"
+        photo.write_bytes(next(iter(self.originals.values())))
+        window, panel = self.open_window((self.source,))
+        self.wait_for_scan(panel, 2)
+        grid = panel.images
+        grid.setCurrentRow(1)
+        rect = grid.visualItemRect(grid.currentItem())
+        QTest.mousePress(grid.viewport(), Qt.MouseButton.LeftButton, pos=rect.topLeft() + QPoint(13, 13))
+        QTest.mouseRelease(grid.viewport(), Qt.MouseButton.LeftButton,
+                           pos=grid.visualItemRect(grid.item(0)).topLeft() + QPoint(13, 13))
+        self.assertTrue(grid.choice(0).included and grid.choice(1).included)
+        QTest.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton, pos=rect.topLeft() + QPoint(13, 13))
+        self.assertFalse(grid.choice(1).included)
+        QTest.keyClick(grid, Qt.Key.Key_P)
+        def annotate():
+            dialog = self.qt.activeModalWidget()
+            if not isinstance(dialog, PhotoReview):
+                return
+            dialog.tags[0].click()
+            dialog.tags[1].click()
+            dialog.note.setPlainText("Wrist at 100%")
+            dialog.buttons.button(QDialogButtonBox.StandardButton.Save).click()
+        QTimer.singleShot(0, annotate)
+        QTest.keyClick(grid, Qt.Key.Key_R)
+        self.assertEqual(grid.reviews[1].tags, ("Missed skin",))
+        panel.thumbnail_size.setCurrentIndex(2)
+        panel.destination.setText(str(self.destination))
+        self.close_window(window)
+        window, panel = self.open_window()
+        self.wait_for_scan(panel, 2)
+        self.wait_for_space(panel)
+        grid = panel.images
+        self.assertEqual(panel.thumbnail_size.currentIndex(), 2)
+        self.assertEqual(grid.currentRow(), 1)
+        self.assertFalse(grid.choice(1).included)
+        self.assertEqual(grid.pinned, {1})
+        self.assertEqual(grid.reviews[1].note, "Wrist at 100%")
+        self.assertEqual(len(panel._plan.images), 1)
+        report = self.root / "quality.txt"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(report), "")):
+            panel.notes_report.click()
+        self.assertIn("Wrist at 100%", report.read_text(encoding="utf-8-sig"))
+        panel.filter.setCurrentIndex(panel.filter.findData("included"))
+        self.assertTrue(grid.item(1).isHidden())
+        self.assertEqual(panel.uncheck_all.text(), "Uncheck shown")
+        panel.uncheck_all.click()
+        self.assertFalse(panel._selected_ids())
+        panel.filter.setCurrentIndex(panel.filter.findData("excluded"))
+        self.assertFalse(grid.item(1).isHidden())
+        panel.filter.setCurrentIndex(panel.filter.findData("pinned"))
+        panel.check_all.click()
+        self.assertFalse(grid.choice(0).included)
+        self.assertTrue(grid.choice(1).included)
+        panel.uncheck_all.click()
+        with Image.new("RGB", (81, 61), "brown") as replacement:
+            replacement.save(photo)
+        panel.scan.click()
+        self.wait_for_scan(panel, 2)
+        self.assertIn("1 changed", panel.setup_message.text())
+        self.assertFalse(grid.choice(0).included)
+        self.assertTrue(grid.choice(1).included)
+        self.assertFalse(grid.pinned or grid.reviews)
+        panel.recursive.setChecked(True)
+        self.wait_for_scan(panel, 3)
+        self.assertEqual(len(panel._selected_ids()), 3)
+
+    def test_exports_shortcut_creates_folder_only_when_starting(self):
+        _, panel = self.open_window((self.source,))
+        self.wait_for_scan(panel, 1)
+        self.assertFalse(panel.source_options.isVisible())
+        panel.subfolder.click()
+        folder = self.source / "Exports"
+        self.assertEqual(panel.destination.text(), str(folder))
+        self.assertEqual(panel.destination.selectedText(), "Exports")
+        self.wait_for_space(panel)
+        self.assertIn("created on Start", panel.readiness.text())
+        self.assertFalse(folder.exists())
+        panel.start.click()
+        self.until(lambda: "1 exported" in panel.job_counts.text() and panel.monitor.close_button.isEnabled(),
+                   "the new destination did not receive an export")
+        self.assertTrue((folder / "a.jpg").is_file())
+        panel.monitor.close_button.click()
+        self.until(lambda: panel._task is None, "release the completed job")
+        panel.recursive.setChecked(True)
+        self.wait_for_scan(panel, 3)
+        self.assertFalse(panel.subfolder.isEnabled())
+        self.assertFalse(panel.start.isEnabled())
+        self.assertTrue(panel.name_error.isVisible())
+        panel.filter.setCurrentIndex(panel.filter.findData("pinned"))
+        self.assertTrue(panel.name_error.isVisible())
+        self.assertFalse(panel.start.isEnabled())
+
     def test_bulk_photo_checks_preserve_preview_selection_and_recheck_space_once(self):
         _, panel = self.open_window(tuple(self.originals))
         self.assertFalse(panel.check_all.isEnabled() or panel.uncheck_all.isEnabled())
@@ -708,14 +802,98 @@ class DesktopBatchTests(unittest.TestCase):
         self.until(lambda: panel._task is None, "finished job was not discarded")
         self.assertFalse(saved_job_files(panel.application.job_service.job_folder))
 
+        panel.filter.setCurrentIndex(panel.filter.findData("pinned"))
+        self.assertIsNone(panel._current_image())
         dialog = open_diagnostics(window.findChild(QPushButton, "openDiagnostics"))
         self.assertEqual(dialog.job_id.text(), "")
         row = next(row for row, event in enumerate(dialog.events) if event.code == "EXPOSURE_CLIPPED")
+        self.assertTrue(panel.show_diagnostic_photo(dialog.events[row]))
+        self.assertEqual(panel.filter.currentData(), "all")
+        self.assertEqual(panel._current_image().image_id, image_id)
         dialog.table.selectRow(row)
         with patch.object(window.pipeline_page.scroll, "ensureWidgetVisible") as reveal:
             dialog.operation.click()
             reveal.assert_called_once_with(window.pipeline_page.stage_cards[stage_id])
         self.assertFalse(dialog.isVisible())
+
+    def test_large_monitor_reuses_result_cells_and_preserves_selection(self):
+        from PySide6.QtWidgets import QHeaderView
+        _, panel = self.open_window()
+        rows = [SimpleNamespace(source=self.source / f"{n}.jpg", output=self.destination / f"{n}.jpg",
+                                status="queued", message=None, warnings=0, attempts=0, completed_stages=0)
+                for n in range(500)]
+        status = SimpleNamespace(job_id="sample", mode="staged", stage_ids=("one", "two"), images=rows)
+        panel._show_results(rows, None, status)
+        table = panel.results
+        table.selectRow(400)
+        name, result = table.item(400, 0), table.item(400, 1)
+        for column in range(table.columnCount()):
+            self.assertNotEqual(table.horizontalHeader().sectionResizeMode(column),
+                                QHeaderView.ResizeMode.ResizeToContents)
+        current = [SimpleNamespace(**{**vars(image), "status": "completed", "warnings": 1,
+                                      "attempts": 1, "completed_stages": 2}) for image in rows]
+        panel._show_results(current, status, SimpleNamespace(**{**vars(status), "images": current}))
+        self.assertIs(table.item(400, 0), name)
+        self.assertIs(table.item(400, 1), result)
+        self.assertEqual(result.text(), "Exported with warnings")
+        self.assertEqual(table.currentRow(), 400)
+        self.assertTrue(name.isSelected())
+
+    def test_finished_job_groups_warnings_inspects_real_export_and_reselects_failures(self):
+        from retouching_tool.ui.qt.picture_window import PictureComparison
+        _, panel = self.open_window(tuple(self.originals))
+        self.wait_for_scan(panel, 2)
+        panel.destination.setText(str(self.destination))
+        self.wait_for_space(panel)
+        worker = panel.application.job_worker
+        launch = worker.start
+        failed = panel._index.images[1]
+
+        def change_before_run(job_id):
+            # Only the generated source in this temporary workspace changes after the snapshot.
+            failed.path.write_bytes(b"fixture changed between freeze and start")
+            return launch(job_id)
+
+        with patch.object(worker, "start", change_before_run):
+            panel.start.click()
+            self.until(lambda: panel._status and panel._status.terminal and panel.monitor.close_button.isEnabled(),
+                       "did not finish processing the test job")
+        status = panel._status
+        self.assertIn("1 failed", panel.job_counts.text())
+        self.assertEqual(panel.results.item(0, 0).text(), status.images[0].source.name)
+        self.assertEqual(panel.results.item(0, 1).text(), "Exported with warnings")
+        self.assertEqual(panel.results.item(1, 1).text(), "Failed")
+        group = next(i for i, g in enumerate(panel._issue_groups, 1) if g.code == "INPUT_SRGB_ASSUMED")
+        panel.causes.setCurrentIndex(group)
+        self.assertFalse(panel.results.isRowHidden(0))
+        self.assertTrue(panel.results.isRowHidden(1))
+        panel.results.selectRow(0)
+        panel.inspect_result.click()
+        details = self.qt.activeModalWidget()
+        self.assertIn("INPUT_SRGB_ASSUMED", details.findChild(QPlainTextEdit).toPlainText())
+        details.accept()
+        self.assertTrue(panel.compare_result.isEnabled())
+        panel.compare_result.click()
+        self.until(lambda: panel._task is None, "comparison did not open")
+        comparison = self.qt.activeModalWidget()
+        self.assertEqual(comparison.objectName(), "verifiedExport", panel.job_message.text())
+        view = comparison.findChild(PictureComparison)
+        view.actual_size()
+        self.assertTrue(view.after.isVisible())
+        comparison.accept()
+        self.assertTrue(view.after.pixmap().isNull())
+        status.images[0].output.write_bytes(b"tampered test output")
+        panel.compare_result.click()
+        self.until(lambda: panel._task is None, "receipt check did not finish")
+        self.assertIn("JOB_EXPORT_CONFLICT", panel.job_message.text())
+        panel.retry_failed.click()
+        self.assertTrue(panel.monitor.isVisible())
+        self.assertEqual(panel._selected_ids(), (failed.image_id,))
+        self.assertTrue(panel.export_issues.isEnabled())
+        panel.monitor.close_button.click()
+        self.until(lambda: panel._task is None, "completion cleanup pending")
+        self.assertFalse(panel.start.isEnabled())
+        self.assertTrue(panel._space_check_after or panel._space_check)
 
     def test_export_current_batch_warnings_while_running_and_after_completion(self):
         _, panel = self.open_window(tuple(self.originals), pipeline=ROOT / "examples/pipelines/reference.json")
@@ -752,7 +930,10 @@ class DesktopBatchTests(unittest.TestCase):
         self.assertIn("Ошибка записи", complete)
         self.assertIn("INPUT_SRGB_ASSUMED", complete)
         self.assertEqual(complete.count("TEST_WARNING"), 205)
-        self.assertNotIn("TEST_WARNING", self.log.path.read_text(encoding="utf-8"))
+        self.assertEqual(self.log.job_issues.activity[0], "JOB_EXPORT_STARTED")
+        persisted = self.log.path.read_text(encoding="utf-8")
+        self.assertNotIn("TEST_WARNING", persisted)
+        self.assertNotIn("JOB_EXPORT_STARTED", persisted)
         panel.monitor.close_button.click()
         self.until(lambda: panel._task is None, "job cleanup did not finish")
         self.assertEqual(saved_job_files(panel.application.job_service.job_folder), ())
@@ -823,6 +1004,20 @@ class DesktopBatchTests(unittest.TestCase):
         self.assertTrue(panel.job_heading.text().startswith("Paused"))
         self.assertGreater(panel.job_progress.value(), 0)
         self.assertLess(panel.job_progress.value(), panel.job_progress.maximum())
+        issues = panel.application.job_service.current_issues
+        for dismiss in (lambda: QTest.keyClick(panel.monitor, Qt.Key.Key_Escape), panel.monitor.close,
+                        panel.monitor.close_button.click):
+            defaults = []
+            def decline():
+                question = self.qt.activeModalWidget()
+                if isinstance(question, QMessageBox):
+                    defaults.append(question.defaultButton().text())
+                    question.defaultButton().click()
+            QTimer.singleShot(0, decline)
+            dismiss()
+            self.assertEqual(defaults, ["Keep batch open"])
+            self.assertTrue(panel.monitor.isVisible() and panel.resume.isEnabled())
+            self.assertIs(panel.application.job_service.current_issues, issues)
         self.start_at_checkpoint(panel, "cancel", panel.resume)
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No) as confirm:
             QTest.keyClick(panel.monitor, Qt.Key.Key_Escape)
@@ -1383,12 +1578,15 @@ class DesktopBatchTests(unittest.TestCase):
         pane = dialog.comparison.before
         dialog.comparison.mode.setCurrentIndex(dialog.comparison.OVERLAY)
         dialog.pick_neutral.click()
-        QTest.keyPress(dialog.pick_neutral, Qt.Key.Key_Shift)
         self.qt.processEvents()
+        self.assertTrue(pane.isVisible())
+        self.assertFalse(dialog.comparison.after.isVisible())
         QTest.mouseClick(pane, Qt.MouseButton.LeftButton, pos=pane.rect().center())
-        QTest.keyRelease(dialog.pick_neutral, Qt.Key.Key_Shift)
-        self.until(lambda: dialog._submitted["mode"] == "Fixed" and dialog._future is None,
+        self.until(lambda: dialog._submitted[0]["mode"] == "Fixed" and dialog._future is None,
                    "the sampled correction did not render")
+        self.assertTrue(dialog.comparison.after.isVisible())
+        self.assertEqual(dialog.comparison.mode.currentIndex(), dialog.comparison.OVERLAY)
+        self.assertAlmostEqual(dialog.comparison.scale() * dialog.devicePixelRatioF(), 1)
         self.assertTrue(dialog._controls["red_stops"].isEnabled())
         self.assertLess(dialog._draft["red_stops"], 0)
         self.assertGreater(dialog._draft["blue_stops"], 0)
@@ -1401,8 +1599,116 @@ class DesktopBatchTests(unittest.TestCase):
         self.until(lambda: stage.id in page.stage_cards, "face detector card did not appear")
         card = page.stage_cards[stage.id]
         self.assertFalse(card.toggle.isEnabled())
-        self.assertIn(MODEL.files[0].relative_path, card.status_label.text())
+        self.assertIn(str(editor.checkpoints / MODEL.files[0].relative_path), card.status_label.text())
         self.assertEqual(card.model_page, MODEL.publisher_url)
+
+    def test_standalone_preview_offers_explicit_scope_change_or_shows_producer(self):
+        from retouching_tool.operations.reference import LUMINANCE
+        from retouching_tool.pipeline.definition import OperationDescriptor
+        from test_preview import ContextConsumer
+        w, panel = self.open_window((self.source,), pipeline=ROOT / "examples/pipelines/reference.json")
+        self.wait_for_scan(panel, 1)
+        editor = panel.application.pipeline_service
+        editor.registry.register(OperationDescriptor("test.consumer", 1, "Measurements", requires=(LUMINANCE,)),
+                                 ContextConsumer)
+        stage = editor.add_operation("test.consumer", 1).stages[-1].stage
+        w.pipeline_page._refresh_cards()
+        card = w.pipeline_page.stage_cards[stage.id]
+        execute = QMessageBox.exec
+        def choose(text):
+            def respond(dialog):
+                button = next(b for b in dialog.buttons() if b.text() == text)
+                QTimer.singleShot(0, button.click)
+                return execute(dialog)
+            return patch.object(QMessageBox, "exec", respond)
+        with choose("Cancel"):
+            card.preview.click()
+        self.assertIsNone(panel._stage_preview)
+        with choose("Preview in pipeline"):
+            card.preview.click()
+        dialog = panel._stage_preview
+        self.until(lambda: dialog._future is None, "the requested scope was not rendered")
+        self.assertTrue(dialog.through_stage)
+        self.assertFalse(dialog.comparison.after.pixmap().isNull())
+        dialog.close()
+        editor.set_enabled("statistics-after", False)
+        editor.set_enabled("statistics-before", False)
+        w.pipeline_page._refresh_cards()
+        with choose("Show operation"):
+            card.preview.click()
+        self.assertIsNone(panel._stage_preview)
+        self.assertTrue(w.pipeline_page.stage_cards["statistics-after"].expand.isChecked())
+
+    def test_pinned_sample_reuses_draft_applies_once_and_returns_to_original_detail(self):
+        extra = self.source / "extras.jpg"
+        Image.new("RGB", (43, 30), (82, 74, 61)).save(extra)
+        window, panel = self.open_window((*self.originals, extra), pipeline=ROOT / "examples/pipelines/reference.json")
+        self.wait_for_scan(panel, 3)
+        editor = panel.application.pipeline_service
+        editor.set_enabled("exposure-reference", True)
+        window.pipeline_page._refresh_cards()
+        grid = panel.images
+        grid.toggle_pin(0)
+        grid.toggle_pin(2)
+        grid.toggle_check(2)
+        self.double_click_thumbnail(panel)
+        self.until(lambda: panel._picture_window is not None, "preview did not open")
+        initial = panel._picture_window
+        initial.run_pipeline.click()
+        self.until(lambda: initial.processed, "missing pipeline result")
+        initial.comparison.mode.setCurrentIndex(1)
+        initial.comparison.zoom(2)
+        initial.comparison.pan(QPoint(2, 1))
+        view = initial.comparison.view_state()
+        initial.operations.menu().actions()[1].trigger()
+        dialog = panel._stage_preview
+        self.assertIsNotNone(dialog)
+        self.until(lambda: dialog._future is None, "initial sample failed")
+        self.assertEqual(dialog.photos.sample.currentText(), "Pinned")
+        self.assertEqual(dialog.comparison.view_state(), view)
+        dialog._controls["stops"].setValue(.75)
+        self.until(lambda: dialog._rendered_parameters["stops"] == .75, "draft failed")
+        previous = panel._stage_comparison
+        dialog.next.click()
+        self.assertFalse(dialog.photos.isEnabled())
+        self.assertFalse(dialog.photos.position.isEnabled())
+        self.until(lambda: dialog._future is None, "second sample failed")
+        self.assertEqual(dialog.photo_id, panel._index.images[2].image_id)
+        self.assertFalse(dialog.photos.included.isChecked())
+        self.assertIsNone(previous._baseline)
+        self.assertIsNone(previous._blended)
+        self.assertEqual(dialog.comparison.view_state(), view)
+        self.assertIn("2 viewed", dialog.scope_note.text())
+        panel._fill_sample_menu()
+        self.assertTrue(all("Current settings" in action.text() for action in dialog.photos.position.menu().actions()))
+        self.assertEqual(dialog._draft["stops"], .75)
+        self.assertEqual(editor.status.definition.stages[1].parameter("stops"), 0)
+        dialog.revert.click()
+        self.until(lambda: dialog._future is None, "revert failed")
+        self.assertEqual(dialog._draft["stops"], 0)
+        self.assertEqual(dialog.sample_status(panel._index.images[0].image_id), "Earlier settings")
+        dialog._controls["stops"].setValue(.5)
+        self.until(lambda: dialog._rendered_parameters["stops"] == .5, "fresh draft failed")
+        dialog.apply.click()
+        self.assertFalse(dialog.apply.isEnabled())
+        self.assertEqual(editor.status.definition.stages[1].parameter("stops"), .5)
+        with patch.object(QMessageBox, "question") as question:
+            dialog.close()
+            question.assert_not_called()
+        self.until(lambda: panel._picture_window and panel._picture_window.processed, "comparison did not return")
+        current = panel._picture_window
+        self.assertEqual(current.comparison.view_state(), view)
+        self.assertEqual(grid.currentRow(), 0)
+        QTest.keyClick(current, Qt.Key.Key_I)
+        self.assertFalse(grid.choice(0).included)
+        QTest.keyClick(current, Qt.Key.Key_Right)
+        self.until(lambda: grid.currentRow() == 1, "keyboard navigation did not advance")
+        current.close()
+        window.pipeline_page.undo.click()
+        self.assertEqual(editor.status.definition.stages[1].parameter("stops"), 0)
+        self.qt.processEvents()
+        window.pipeline_page.redo.click()
+        self.assertEqual(editor.status.definition.stages[1].parameter("stops"), .5)
 
     def test_modal_stage_comparison_uses_selection_and_saves_or_discards_draft(self):
         window, panel = self.open_window(tuple(self.originals), pipeline=ROOT / "examples/pipelines/reference.json")

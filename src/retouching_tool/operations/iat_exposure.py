@@ -10,12 +10,15 @@ from .onnx_session import open_session
 
 
 REVISION = "6a2bfefd823bbe167fbbfcba13296899ea398afc"
+DOWNLOAD = f"https://huggingface.co/eleasm/IAT-ONNX/resolve/{REVISION}/onnx"
 MODEL = ModelManifest(
     "iat-exposure", REVISION,
     (ModelFile("iat-exposure/6a2bfef/iat_exposure.onnx",
-               "bd16c959a336b99ff15bef071ad6e9b081017241e5575d9e391653b676f2a5c6"),
+               "bd16c959a336b99ff15bef071ad6e9b081017241e5575d9e391653b676f2a5c6",
+               f"{DOWNLOAD}/iat_exposure.onnx", 66_820),
      ModelFile("iat-exposure/6a2bfef/iat_exposure.onnx.data",
-               "f92c0ab92266a096d117d3747fbbce244ca91e8a3f28f70db5b2048f478418a8")),
+               "f92c0ab92266a096d117d3747fbbce244ca91e8a3f28f70db5b2048f478418a8",
+               f"{DOWNLOAD}/iat_exposure.onnx.data", 355_264)),
     ("cpu", "directml", "cuda"),
     f"https://huggingface.co/eleasm/IAT-ONNX/tree/{REVISION}/onnx",
     "The eleasm/IAT-ONNX model card declares Apache-2.0 for the published exposure conversion.",
@@ -25,6 +28,7 @@ DESCRIPTOR = OperationDescriptor(
     parameters=(IntegerParameter("analysis_size", "Analysis longest side (px)", 512, 128, 1024),
                 *SCALING_PARAMETERS),
     changes_pixels=True, model_refs=(MODEL.ref,), backends=MODEL.backends,
+    description="Use a learned local correction and global color adjustment for uneven lighting.",
 )
 
 

@@ -3,12 +3,14 @@
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton,
     QScrollArea, QVBoxLayout, QWidget,
 )
 
 from ...errors import RetouchingError
+from .editor_task import editor_command
 from .operation_picker import OperationPicker
 from .stage_card import StageCard
 
@@ -23,6 +25,7 @@ class PresetPicker(QComboBox):
 
 class PipelinePanel(QWidget):
     changed = Signal()
+    models_requested = Signal()
     preview_requested = Signal(str, bool)
 
     def __init__(self, snapshot, service):
@@ -41,6 +44,7 @@ class PipelinePanel(QWidget):
         self.refresh_timer.timeout.connect(self._refresh_cards)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         self.details = QPlainTextEdit()
         self.details.setObjectName("startupDetails")
         self.details.setReadOnly(True)
@@ -51,7 +55,7 @@ class PipelinePanel(QWidget):
             return
 
         files = QHBoxLayout()
-        new_file = QPushButton("New pipeline", objectName="newPipeline")
+        new_file = QPushButton("New", objectName="newPipeline", accessibleName="New pipeline")
         new_file.clicked.connect(self._new_pipeline)
         files.addWidget(new_file)
         open_file = QPushButton("Open JSON…", objectName="openPipeline")
@@ -60,15 +64,16 @@ class PipelinePanel(QWidget):
         save_file = QPushButton("Save JSON…", objectName="savePipeline")
         save_file.clicked.connect(self._save)
         files.addWidget(save_file)
-        details_toggle = QPushButton("Session details", checkable=True)
+        details_toggle = QPushButton("Details", checkable=True, accessibleName="Session details")
         details_toggle.toggled.connect(self.details.setVisible)
         files.addStretch()
         files.addWidget(details_toggle)
         layout.addLayout(files)
         layout.addWidget(self.details)
         self.details.hide()
-        if snapshot.notices:
-            notices = QLabel("\n".join(snapshot.notices), objectName="startupNotices", wordWrap=True)
+        alerts = [notice for notice in snapshot.notices if not notice.startswith("Default folders were used")]
+        if alerts:
+            notices = QLabel("\n".join(alerts), objectName="startupNotices", wordWrap=True)
             notices.setTextFormat(Qt.TextFormat.PlainText)
             layout.addWidget(notices)
 
@@ -85,15 +90,26 @@ class PipelinePanel(QWidget):
         add = QPushButton("Add operation", objectName="addOperation")
         add.clicked.connect(self._choose_operation)
         add.setEnabled(bool(service.registry.descriptors()))
-        layout.addWidget(add, alignment=Qt.AlignmentFlag.AlignLeft)
+        tools = QHBoxLayout()
+        tools.addWidget(add)
+        tools.addStretch()
+        self.undo = QPushButton("Undo", objectName="undoEdit", toolTip="Undo pipeline edit (Ctrl+Z)")
+        self.redo = QPushButton("Redo", objectName="redoEdit", toolTip="Redo pipeline edit (Ctrl+Y)")
+        for button, key, action in ((self.undo, "Ctrl+Z", service.undo), (self.redo, "Ctrl+Y", service.redo)):
+            button.clicked.connect(lambda _, cmd=action: self._command(cmd))
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.activated.connect(button.click)
+            tools.addWidget(button)
+        layout.addLayout(tools)
 
         self.message = QLabel(objectName="pipelineCommandError", wordWrap=True)
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.hide()
         layout.addWidget(self.message)
-        self.scroll = QScrollArea(widgetResizable=True)
+        self.scroll = QScrollArea(widgetResizable=True, objectName="pipelineScroll")
         card_content = QWidget()
         self.cards = QVBoxLayout(card_content)
+        self.cards.setContentsMargins(1, 1, 1, 1)
         self.empty = QLabel("No operations added.")
         self.cards.addWidget(self.empty)
         self.cards.addStretch()
@@ -176,6 +192,9 @@ class PipelinePanel(QWidget):
     def _refresh_cards(self):
         pipeline = self.service.status
         stages = pipeline.stages
+        self.undo.setEnabled(self.service.can_undo)
+        self.redo.setEnabled(self.service.can_redo)
+        modified = self.service.modified_stages()
         self._sync_preset()
         self._show_details(pipeline.definition.name)
         self.empty.setVisible(not stages)
@@ -197,6 +216,9 @@ class PipelinePanel(QWidget):
                     on_recheck=self._recheck_stage,
                     on_move=self._move_stage,
                     on_remove=self._remove_stage,
+                    on_duplicate=self._duplicate,
+                    on_reset=lambda key: self._command(self.service.reset_parameters, key),
+                    on_models=self.models_requested.emit,
                     on_preview=self.preview_requested.emit,
                 )
                 self.stage_cards[stage.id] = card
@@ -208,6 +230,7 @@ class PipelinePanel(QWidget):
                 self.cards.removeWidget(card)
                 self.cards.insertWidget(index, card)
             card.show_status(status, can_move_up=index > 0, can_move_down=index + 1 < len(stages))
+            card.show_summary(status, index + 1, stage.id in modified, self.service.guidance(stage.id))
             card.set_preview_available(self.preview_available)
         if self.reveal_stage in self.stage_cards:
             self.cards.activate()
@@ -224,7 +247,7 @@ class PipelinePanel(QWidget):
     def _command(self, action, *args, **kwargs):
         previous = self.service.status
         try:
-            result = action(*args, **kwargs)
+            result = editor_command(self, action, *args, **kwargs)
         except RetouchingError as exc:
             self._show_message(f"{exc.code}: {exc}")
             result = None
@@ -256,10 +279,26 @@ class PipelinePanel(QWidget):
             detail = "Dependencies checked." if item.stage.enabled else "Stage is off."
             self._show_message(f"{item.title} · {detail}")
 
-    def _choose_operation(self):
-        picker = OperationPicker(self.service.registry.descriptors(), self)
+    def _choose_operation(self, checked=False, *, query=""):
+        picker = OperationPicker(self.service.registry.descriptors(), self,
+                                 readiness=self.service.choice_readiness, query=query)
         picker.chosen.connect(self._add_stage)
         picker.open()
+
+    def show_producer(self, guide):
+        if guide.producer:
+            card = self.stage_cards[guide.producer.stage_id]
+            card.expand.setChecked(True)
+            self.scroll.ensureWidgetVisible(card)
+            card.expand.setFocus()
+        elif guide.suggestion:
+            self._choose_operation(query=guide.suggestion)
+
+    def _duplicate(self, stage_id):
+        previous = set(self.stage_cards)
+        status = self._command(self.service.duplicate, stage_id)
+        if status:
+            self.reveal_stage = next(item.stage.id for item in status.stages if item.stage.id not in previous)
 
     def _add_stage(self, operation, version, model_ref):
         status = self._command(self.service.add_operation, operation, version, model_ref=model_ref)
@@ -345,4 +384,5 @@ class PipelinePanel(QWidget):
             self._show_details(self.service.status.definition.name)
             self._show_message(self.service.preset_notice or f"Saved pipeline to {path}")
             self._refresh_presets()
+            self._refresh_cards()
             self.changed.emit()

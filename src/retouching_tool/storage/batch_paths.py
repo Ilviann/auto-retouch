@@ -85,7 +85,8 @@ def resolve_folder(path: Path, *, allow_missing=False):
         try:
             existing.lstat()  # Keep dangling links distinct from absent directories.
         except FileNotFoundError:
-            if not allow_missing or existing == existing.parent or os.path.isreserved(existing.name):
+            if (not allow_missing or existing == existing.parent or existing.name == ".."
+                    or os.path.isreserved(existing.name)):
                 raise
             missing.append(existing.name)
             existing = existing.parent
@@ -95,6 +96,24 @@ def resolve_folder(path: Path, *, allow_missing=False):
     if not stat.S_ISDIR(existing.stat().st_mode):
         raise NotADirectoryError(f"Expected a directory at {existing}")
     return existing.joinpath(*reversed(missing)), existing
+
+
+def create_directory_chain(target, parent, identity):
+    """Create missing children of a checked directory without traversing a new alias."""
+    for part in (*target.relative_to(parent).parts, None):
+        if (parent.resolve(strict=True) != parent or not parent.is_dir()
+                or file_identity(parent.stat()) != identity):
+            raise OSError(f"Folder changed during validation: {parent}")
+        if part is None:
+            return identity
+        if part == ".." or os.path.isreserved(part):
+            raise OSError(f"Invalid folder name: {part}")
+        parent = parent / part
+        parent.mkdir(exist_ok=True)
+        info = parent.lstat()
+        if is_reparse(info) or not stat.S_ISDIR(info.st_mode):
+            raise OSError(f"Expected a regular directory: {parent}")
+        identity = file_identity(info)
 
 
 def directory_chain(existing: Path):

@@ -21,6 +21,8 @@ from .batch import IndexedImage, SourceIndex
 
 THUMBNAIL_SIZE = 160
 OVERVIEW_SIZE = 1600
+# Input and one blended float32 RGB result. Larger images still render at native resolution.
+COMPARISON_PIXEL_BUDGET = 768 * 1024 * 1024
 
 
 class StagePreviewMode(StrEnum):
@@ -71,19 +73,25 @@ class _PreviewDiagnostics(ImageDiagnostics):
 
 
 class StageComparison:
-    """Render one comparison serially and retain its most recent stage input."""
+    """Render one photo serially. Derive displays from the most recent validated result."""
 
     def __init__(self, render):
         self._render = render
         self._baseline = None
+        self._blended = None
 
     def render(self, request_id, parameters, *, resize_approvals=(), mode=StagePreviewMode.RESULT,
                show_affected_areas=False):
-        return self._render(request_id=request_id, parameters=parameters, _comparison=self,
-                            resize_approvals=resize_approvals, mode=mode, show_affected_areas=show_affected_areas)
+        try:
+            return self._render(request_id=request_id, parameters=parameters, _comparison=self,
+                                resize_approvals=resize_approvals, mode=mode, show_affected_areas=show_affected_areas)
+        except RetouchingError:
+            self.clear()
+            raise
 
     def clear(self):
         self._baseline = None
+        self._blended = None
 
     def neutral_settings(self, x, y):
         if self._baseline is None:
@@ -211,6 +219,31 @@ class PreviewService:
         return StageComparison(partial(self.picture, index, image_id, stage_id=stage_id,
                                        through_stage=through_stage))
 
+    def exported_pair(self, job_id, item, output, receipt, request_id):
+        """Compare decoded files against the frozen input and output hashes inside the open batch."""
+        from PIL import Image
+
+        log = ImageDiagnostics(self.diagnostics)
+        runtime = JpegRuntime(log, item.image_id, job_id, preview_request_id=request_id)
+        def display(path, stamp, expected):
+            if current_file_stamp(path) != stamp:
+                raise RetouchingError("PREVIEW_FILE_CHANGED", f"Cannot compare a changed file. Check {path}.")
+            state = decode_source(path, source_id=item.image_id, runtime=runtime, expected_sha256=expected)
+            if current_file_stamp(path) != stamp:
+                raise RetouchingError("PREVIEW_FILE_CHANGED", f"File changed while reading {path}.")
+            return _full_display(Image.fromarray(encode_rgb_samples(state)))
+        try:
+            original = display(item.path, item.stamp, item.sha256)
+            result = display(output, receipt.stamp, receipt.sha256)
+            return PicturePreview(request_id, f"Verified export · {output.name}", original, result,
+                                  result_caption="Verified export")
+        except Exception as exc:
+            runtime.emit("EXPORT_COMPARISON_FAILED", "Could not compare the original and the verified export.",
+                         level="ERROR", exc_info=not log.traced_error, output_path=output)
+            if isinstance(exc, RetouchingError):
+                raise
+            raise RetouchingError("EXPORT_COMPARISON_FAILED", f"Cannot open {output}. Check access and diagnostics.") from exc
+
     def picture(self, index: SourceIndex, image_id, request_id, *, process=False, stage_id=None,
                 through_stage=False, parameters=None, _comparison=None, resize_approvals=(),
                 on_pipeline_progress=None, mode=StagePreviewMode.RESULT, show_affected_areas=False) -> PicturePreview:
@@ -257,13 +290,18 @@ class PreviewService:
         from PIL import Image
 
         prefix, remaining = (stages[:-1], stages[-1:]) if through_stage else ((), stages)
-        baseline_key = (self.editor.backend, self.editor.pytorch_backend, self.editor.checkpoints, prefix,
-                        tuple(resize_approvals))
+        assets = tuple(self.editor.catalog.manifest(stage.model_ref) for stage in stages if stage.model_ref)
+        baseline_key = (image.image_id, image.path, image.stamp, self.editor.backend, self.editor.pytorch_backend,
+                        self.editor.checkpoints, prefix, assets, tuple(resize_approvals))
         _check_source(image)
         baseline = comparison._baseline if comparison is not None else None
         if baseline is not None and baseline[0] == baseline_key:
-            _, state, original = baseline
+            _, state, original, messages = baseline
+            runtime.diagnostics.stage_messages.update(dict.fromkeys(messages))
         else:
+            if comparison is not None:
+                comparison.clear()
+                baseline = None
             if on_pipeline_progress:
                 on_pipeline_progress("Loading photo…")
             state = decode_source(image.path, source_id=image.image_id, runtime=runtime)
@@ -274,14 +312,26 @@ class PreviewService:
                 stages[-1].operation, stages[-1].operation_version).input_histogram
             original = _full_display(Image.fromarray(encode_rgb_samples(state)), histogram=histogram)
             if comparison is not None:
-                comparison._baseline = (baseline_key, state, original)
+                comparison._baseline = (baseline_key, state, original, tuple(runtime.diagnostics.stage_messages))
         initial_revision = state.pixel_revision
         stage_input = state.pixels if mode != StagePreviewMode.RESULT else None
-        for number, stage in enumerate(remaining, 1):
-            if on_pipeline_progress:
-                descriptor = self.editor.registry.descriptor(stage.operation, stage.operation_version)
-                on_pipeline_progress(f"Stage {number} of {len(remaining)} · {descriptor.title}")
-            state = self._process_stage(state, stage, runtime, resize_approvals)
+        log = runtime.diagnostics
+        result_key = baseline_key, remaining
+        input_bytes = state.pixels.nbytes
+        if comparison is not None and comparison._blended is not None and comparison._blended[0] == result_key:
+            _, state, log.result_caption, log.stage_warning, messages = comparison._blended
+            log.stage_messages.update(dict.fromkeys(messages))
+        else:
+            if comparison is not None:
+                comparison._blended = None
+            for number, stage in enumerate(remaining, 1):
+                if on_pipeline_progress:
+                    descriptor = self.editor.registry.descriptor(stage.operation, stage.operation_version)
+                    on_pipeline_progress(f"Stage {number} of {len(remaining)} · {descriptor.title}")
+                state = self._process_stage(state, stage, runtime, resize_approvals)
+            if comparison is not None and input_bytes + state.pixels.nbytes <= COMPARISON_PIXEL_BUDGET:
+                comparison._blended = (result_key, state, log.result_caption, log.stage_warning,
+                                       tuple(log.stage_messages))
         if on_pipeline_progress:
             on_pipeline_progress("Preparing comparison…")
         _check_source(image)
@@ -339,7 +389,7 @@ class PreviewService:
             return pipeline.name, tuple(stage for stage in editor.resolve_scaling(pipeline).stages if stage.enabled)
 
         reviewed = editor.status.definition
-        status = editor.recheck(write_unchanged=False)
+        status = editor.refresh_availability()
         position = next((i for i, item in enumerate(status.stages) if item.stage.id == stage_id), None)
         if position is None:
             raise RetouchingError("STAGE_UNKNOWN", "Select an operation in the current pipeline.")
@@ -356,7 +406,8 @@ class PreviewService:
             data = preview.to_json()
             data["stages"][-1]["parameters"] = {**dict(selected.stage.parameters), **parameters}
             preview = parse_pipeline(data, editor.registry)
-        checked = validate_pipeline(preview, editor.registry, editor.catalog, editor.checkpoints, editor.backend, editor.pytorch_backend)
+        checked = validate_pipeline(preview, editor.registry, editor.catalog, editor.checkpoints, editor.backend,
+                                    editor.pytorch_backend, edit=True)
         unavailable = next((item for item in checked.stages if item.issues), None)
         if unavailable:
             raise RetouchingError("STAGE_UNAVAILABLE", f"Resolve the model or backend error for {unavailable.stage.id}.")

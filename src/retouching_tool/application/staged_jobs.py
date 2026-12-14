@@ -160,6 +160,7 @@ class StagedRunner:
             prefix.append(definition)
             if stage.enabled:
                 descriptor = asdict(self.registry.descriptor(stage.operation, stage.operation_version))
+                descriptor.pop("description")  # Display copy is independent of the processing contract.
                 key = (stage.operation, stage.operation_version)
                 extensions = LEGACY_STAGE_DEFAULTS.get(key, {})
                 descriptor["parameters"] = tuple(p for p in descriptor["parameters"]

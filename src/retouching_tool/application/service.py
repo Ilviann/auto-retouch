@@ -18,6 +18,7 @@ from ..storage.batch_paths import probe_writable, resolve_folder
 from .batch import BatchService
 from .contracts import StartupSnapshot
 from .job_service import JobService
+from .models import ModelLibrary
 from .pipeline_service import PipelineService, UNTITLED_PIPELINE
 from .preview import PreviewService
 from .state import WorkspaceState
@@ -51,6 +52,7 @@ class ApplicationService:
                                  preset_folder=self.config.pipelines,
                                  autosave=self.state.path, scaling=self.config.scaling, pytorch_backend=pytorch_backend)
         self.pipeline_service = editor
+        self.model_library = ModelLibrary(editor)
         self.preview_service = PreviewService(self.root, editor, self.diagnostics)
         self.job_service = JobService(self.root, self.batch_service, editor, self.diagnostics)
         self.job_worker = WorkerService(self.root, backend, self.diagnostics, self.job_service.folder_for,

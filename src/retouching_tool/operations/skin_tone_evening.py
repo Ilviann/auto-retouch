@@ -13,7 +13,7 @@ DESCRIPTOR = OperationDescriptor(
         Parameter("max_shift", "Maximum color shift (% of luminance)", 6, 0, 20, preview_on_change=True),
     ),
     requires=(EXPOSED_SKIN,), changes_pixels=True, inference_runtime="cpu", backends=("cpu",),
-)
+    description="Even out nearby skin tones within the exposed skin mask.")
 
 TILE_SIZE = 256
 

@@ -56,7 +56,7 @@ class PipelineTests(unittest.TestCase):
 
     def run_stage(self, raw, state=None):
         definition = parse_pipeline(pipeline(raw), self.registry).stages[0]
-        runtime = StageRuntime(self.log, "directml", self.root / "models", "job-test", definition)
+        runtime = StageRuntime(self.log, self.editor.stage_backend(definition), self.root / "models", "job-test", definition)
         with StageSession(self.registry, self.editor.catalog, runtime) as session:
             return session.process(self.state if state is None else state, image_id="image-test")
 
@@ -144,6 +144,94 @@ class PipelineTests(unittest.TestCase):
         consumer = OperationDescriptor("test.consumer", 1, "Required-context consumer", requires=(LUMINANCE,))
         self.register(consumer)
         return content
+
+    def test_history_is_transactional_and_preserves_distinct_stage_ids(self):
+        editor = self.editor
+        editor.load_data(pipeline(stage("one", "core.exposure")))
+        editor.save(self.root / "trial.json")
+        self.assertFalse(editor.can_undo or editor.modified_stages())
+        editor.set_parameter("one", "stops", .7123456)
+        self.assertEqual(editor.modified_stages(), {"one"})
+        first, second = editor.duplicate("one").definition.stages
+        self.assertNotEqual(first.id, second.id)
+        self.assertEqual(first.parameters, second.parameters)
+        editor.reset_parameters(second.id)
+        self.assertNotEqual(editor.status.definition.stages[1].parameters, first.parameters)
+        editor.set_enabled(second.id, False)
+        editor.reorder((second.id, first.id))
+        end = editor.remove(first.id).definition
+        with patch("retouching_tool.json_io.os.replace", side_effect=PermissionError("read only")):
+            with self.assertRaises(RetouchingError):
+                editor.undo()
+        self.assertEqual(editor.status.definition, end)
+        self.assertFalse(editor.can_redo)
+        for _ in range(6):
+            editor.undo()
+        self.assertFalse(editor.has_unsaved_changes or editor.can_undo)
+        for _ in range(6):
+            editor.redo()
+        self.assertEqual(editor.status.definition, end)
+        editor.undo()
+        editor.remove(second.id)
+        self.assertFalse(editor.can_redo)
+        editor.new_pipeline()
+        self.assertFalse(editor.can_undo or editor.can_redo)
+
+    def test_edit_reuses_verified_file_and_history_cannot_undo_forced_disable(self):
+        content = self.install_model_fixture()
+        path = self.root / "models" / "fixture.bin"
+        path.parent.mkdir()
+        path.write_bytes(content)
+        raw = pipeline(*(stage(key, "test.analysis", model_ref="test-model") for key in ("a", "b")),
+                       stage("exposure", "core.exposure"))
+        with patch("hashlib.file_digest", wraps=hashlib.file_digest) as digest:
+            self.editor.load_data(raw)
+            self.assertEqual(digest.call_count, 1)
+            self.editor.set_parameter("exposure", "blend", .5)
+            self.editor.set_parameter("exposure", "blend", .2)
+            self.assertEqual(digest.call_count, 1)
+            self.editor.preflight()
+            self.assertEqual(digest.call_count, 2)
+            path.write_bytes(b"unexpected change")
+            self.editor.set_parameter("exposure", "blend", .3)
+            self.assertEqual(digest.call_count, 3)
+            self.assertTrue(all(s.issues and not s.stage.enabled for s in self.editor.status.stages[:2]))
+            path.write_bytes(content)
+            self.editor.recheck()
+            self.editor.undo()
+            self.assertTrue(all(not s.issues and not s.stage.enabled for s in self.editor.status.stages[:2]))
+            self.editor.set_enabled("a", True)
+            self.assertTrue(self.editor.status.stages[0].stage.enabled)
+
+    def test_guidance_distinguishes_optional_faces_latest_mask_and_protection(self):
+        from retouching_tool.pipeline.image_state import EXPOSED_SKIN, FACE_REGIONS, FACIAL_FEATURES
+        from retouching_tool.operations.alibaba_skin import SMOOTHING
+        from retouching_tool.operations.skin_shine import DESCRIPTOR as SHINE
+        self.register(OperationDescriptor("test.detect", 1, "Detect faces", provides=(FACE_REGIONS,)))
+        self.register(OperationDescriptor("test.mask", 1, "Skin map", provides=(EXPOSED_SKIN,)))
+        self.register(OperationDescriptor("test.protect", 1, "Protect", requires=(FACE_REGIONS,), provides=(FACIAL_FEATURES,)))
+        self.register(replace(SMOOTHING, model_refs=(), backends=("directml",), inference_runtime="onnxruntime"))
+        self.register(SHINE)
+        editor = self.editor
+        editor.load_data(pipeline(stage("faces", "test.detect"), stage("m1", "test.mask"),
+            stage("m2", "test.mask"), stage("smooth", SMOOTHING.operation), stage("protect", "test.protect"),
+            stage("shine", SHINE.operation)))
+        self.assertIn("Detected faces · #1 Detect faces", editor.guidance("smooth").target)
+        self.assertIn("Whole image", editor.guidance("smooth", standalone=True).target)
+        self.assertIn("Protected by #5 Protect", editor.guidance("shine").target)
+        self.assertIn("#3 Skin map", editor.guidance("shine").target)
+        editor.set_enabled("faces", False)
+        self.assertIn("Whole image", editor.guidance("smooth").target)
+        self.assertIn("whole image", editor.guidance("smooth").warning)
+        self.assertIn("unavailable", editor.guidance("shine").warning)
+        self.assertIn("Enable #1", editor.guidance("protect").fix)
+        editor.set_parameter("smooth", "use_exposed_skin", True)
+        self.assertIn("#3 Skin map", editor.guidance("smooth").target)
+        editor.set_enabled("m2", False)
+        self.assertIn("#2 Skin map", editor.guidance("smooth").target)
+        self.assertIn("Preview in pipeline", editor.guidance("smooth", standalone=True).fix)
+        editor.set_enabled("m1", False)
+        self.assertIn("Enable", editor.guidance("smooth").fix)
 
     def test_asset_disable_dependency_and_explicit_recovery(self):
         content = self.install_model_fixture()
@@ -283,7 +371,7 @@ class PipelineTests(unittest.TestCase):
         definition = parse_pipeline(pipeline(raw), self.registry).stages[0]
         inputs = [self.state, ImageState.from_pixels(np.full((3, 5, 3), .3, dtype=np.float32), self.state.metadata)]
         fresh = [self.run_stage(raw, image) for image in inputs]
-        runtime = StageRuntime(self.log, "directml", self.root, "stage-pass", definition)
+        runtime = StageRuntime(self.log, self.editor.stage_backend(definition), self.root, "stage-pass", definition)
         with StageSession(self.registry, self.catalog, runtime) as session:
             shared = [session.process(image, image_id=f"fixture-{index}") for index, image in enumerate(inputs)]
         for first, second in zip(fresh, shared):

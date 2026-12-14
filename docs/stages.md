@@ -92,7 +92,7 @@ configured checkpoint folder. The pinned revision is
 `60f19c2350d379bd4bb7a19da34be44fd451d829`, with SHA-256
 `d9e9f3182b5bfa609f34c3c8322046438759585bf77c708cbe1b8a8761bc29ea`.
 ModelScope declares Apache License 2.0 for this model and identifies Adobe FiveK
-as its training dataset. Checkpoint installation is manual. The publisher's
+as its training dataset. Use **AI models…** or install manually. The publisher's
 inference implementation uses the checkpoint's `params` weights.
 [Pinned model card](https://www.modelscope.ai/models/iic/cv_csrnet_image-color-enhance-models/resolve/60f19c2350d379bd4bb7a19da34be44fd451d829/README.md) · [Download checkpoint](https://www.modelscope.ai/models/iic/cv_csrnet_image-color-enhance-models/resolve/60f19c2350d379bd4bb7a19da34be44fd451d829/pytorch_model.pt)
 

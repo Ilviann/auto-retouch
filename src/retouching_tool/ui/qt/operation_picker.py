@@ -48,7 +48,7 @@ def _details(descriptor, model_ref):
 
 
 class OperationChoice(QPushButton):
-    def __init__(self, descriptor, model_ref):
+    def __init__(self, descriptor, model_ref, readiness=None):
         super().__init__()
         self.setAccessibleName(f"{descriptor.title} · v{descriptor.version}")
         self.setToolTip(descriptor.operation)
@@ -65,6 +65,10 @@ class OperationChoice(QPushButton):
         grid.addWidget(title, 0, 0, 1, 2)
         grid.addWidget(self._label(f"v{descriptor.version}"), 0, 2, Qt.AlignmentFlag.AlignTop)
         details = list(_details(descriptor, model_ref))
+        if readiness:
+            details.insert(0, ("Availability", readiness(descriptor, model_ref)))
+        if descriptor.description:
+            details.insert(0, ("Effect", descriptor.description))
         for row, (caption, value) in enumerate(details, 1):
             grid.addWidget(self._label(caption), row, 0, Qt.AlignmentFlag.AlignTop)
             grid.addWidget(self._label(value), row, 1, 1, 2)
@@ -85,7 +89,7 @@ class OperationChoice(QPushButton):
 class OperationPicker(QDialog):
     chosen = Signal(str, int, object)
 
-    def __init__(self, descriptors, parent):
+    def __init__(self, descriptors, parent, *, readiness=None, query=""):
         super().__init__(parent, windowTitle="Add operation")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         layout = QVBoxLayout(self)
@@ -101,7 +105,7 @@ class OperationPicker(QDialog):
         self.choices = []
         for descriptor in sorted(descriptors, key=lambda d: (d.title.casefold(), d.version, d.operation)):
             for model_ref in sorted(descriptor.model_refs, key=str.casefold) or (None,):
-                card = OperationChoice(descriptor, model_ref)
+                card = OperationChoice(descriptor, model_ref, readiness)
                 card.clicked.connect(lambda checked, d=descriptor, ref=model_ref: self._choose(d, ref))
                 cards.addWidget(card)
                 self.choices.append((descriptor.title.casefold(), card))
@@ -122,7 +126,8 @@ class OperationPicker(QDialog):
         available = self.screen().availableGeometry()
         self.resize(min(560, available.width() * 9 // 10), min(640, available.height() * 9 // 10))
         search.textChanged.connect(self._filter)
-        self._filter("")
+        search.setText(query)
+        self._filter(query)
         search.setFocus()
 
     def _filter(self, text):

@@ -11,12 +11,16 @@ from ..pipeline.image_state import EXPOSED_SKIN, FACE_REGIONS, FaceRegion, Image
 from ..imaging.skin_matte import blend_skin
 
 MAX_INPUT_SIDE = 5000
+DOWNLOAD = ("https://www.modelscope.ai/models/iic/cv_unet_skin_retouching_torch/resolve/"
+            "16c8351a01c90746eb702e6e6c1e6a28d0e5ff74")
 MODEL = ModelManifest(
     "alibaba-skin-retouching", "16c8351a01c90746eb702e6e6c1e6a28d0e5ff74",
     (ModelFile("alibaba-skin-retouching/16c8351a/pytorch_model.pt",
-               "760d0c0b95c4e0a692165677fe2b82dbdf8fbbd4a3780ca966599c627b082993"),
+               "760d0c0b95c4e0a692165677fe2b82dbdf8fbbd4a3780ca966599c627b082993",
+               f"{DOWNLOAD}/pytorch_model.pt", 53_646_276),
      ModelFile("alibaba-skin-retouching/16c8351a/joint_20210926.pth",
-               "c9e1388b19d9334c90db08308c86de208f535920ee381ae8a9cb63484a78351a")),
+               "c9e1388b19d9334c90db08308c86de208f535920ee381ae8a9cb63484a78351a",
+               f"{DOWNLOAD}/joint_20210926.pth", 227_618_450)),
     ("cpu", "cuda"), "https://www.modelscope.ai/models/iic/cv_unet_skin_retouching_torch",
     "Publisher model repository license: Apache License 2.0. "
     "https://www.modelscope.ai/models/iic/cv_unet_skin_retouching_torch/resolve/master/README.md")
@@ -33,9 +37,11 @@ BLEMISH_MODEL = replace(MODEL, ref="alibaba-blemish-cleanup", files=(MODEL.files
 SMOOTHING = replace(DESCRIPTOR, operation="retouch.alibaba_skin_tone_smoothing",
                     parameters=(*DESCRIPTOR.parameters, MaskTargetParameter(
                         "use_exposed_skin", "Target exposed skin", False, mask=EXPOSED_SKIN)),
-                    title="Skin tone smoothing (Alibaba)", model_refs=(SMOOTHING_MODEL.ref,))
+                    title="Skin tone smoothing (Alibaba)", model_refs=(SMOOTHING_MODEL.ref,),
+    description="Smooth variations in skin tone using face rectangles, the skin mask or the full image.")
 BLEMISH = replace(DESCRIPTOR, operation="retouch.alibaba_blemish_cleanup",
-                  title="Blemish cleanup (Alibaba)", model_refs=(BLEMISH_MODEL.ref,))
+                  title="Blemish cleanup (Alibaba)", model_refs=(BLEMISH_MODEL.ref,),
+    description="Clean up local blemishes on detected faces or the full image.")
 
 
 @dataclass(frozen=True)

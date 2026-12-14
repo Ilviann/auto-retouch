@@ -1,5 +1,8 @@
 # Single-screen desktop workspace
 
+This page records the earlier workspace. See [desktop updates](desktop-updates.md)
+for the current grid, thumbnail priorities, stage editor and sample comparisons.
+
 The workspace places source and destination controls above the pipeline editor
 and photo grid. Source selection, recursion changes, and restored sources trigger
 a header scan. **Rescan source folder** refreshes the current index. Clicking a tile

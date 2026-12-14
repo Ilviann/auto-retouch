@@ -2,10 +2,10 @@
 
 from math import floor, isclose
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QImage, QPainter
-from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton,
-                               QSizePolicy, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QImage, QKeySequence, QPainter, QShortcut
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QMenu,
+                               QProgressBar, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from ...pipeline.image_state import ImageStatistics
 from .photo_grid import display_image, pixmap
@@ -18,7 +18,8 @@ class PicturePane(QLabel):
         super().__init__(objectName=name)
         self.comparison = comparison
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.setMinimumSize(230, 180)
+        self.setMinimumSize(130, 120)
+        self.setStyleSheet("background: #292929;")
         self.setToolTip("Scroll to zoom. Drag to pan.")
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self._drag_position = None
@@ -42,6 +43,8 @@ class PicturePane(QLabel):
 
     def paintEvent(self, event):
         pixels = self.pixmap()
+        with QPainter(self) as surround:
+            surround.fillRect(event.rect(), self.palette().window())
         if pixels.isNull():
             return
         scale = self.comparison.scale()
@@ -124,6 +127,47 @@ def statistics_text(context):
                      for entry in context if isinstance(value := entry.value, ImageStatistics))
 
 
+class PhotoActions(QWidget):
+    """Keyboard and mouse controls common to both preview windows."""
+
+    def __init__(self, *, sample=False):
+        super().__init__()
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.previous = QPushButton("Previous", autoDefault=False, toolTip="Previous photo (Left or Alt+Left)")
+        if sample:
+            self.position = QToolButton(accessibleName="Sample photos and review status",
+                                        toolTip="Jump to a photo and see which ones match this draft")
+            self.position.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            self.position.setMenu(QMenu(self.position))
+            self.position.menu().setStyleSheet("QMenu { menu-scrollable: 1; }")
+        else:
+            self.position = QLabel()
+        self.next = QPushButton("Next", autoDefault=False, toolTip="Next photo (Right or Alt+Right)")
+        self.sample = QComboBox(accessibleName="Photos to compare")
+        self.sample.addItems(("All photos", "Pinned"))
+        self.sample.setVisible(sample)
+        for widget in (self.previous, self.position, self.next, self.sample):
+            layout.addWidget(widget)
+        layout.addStretch()
+        self.included = QCheckBox("Included", toolTip="Include this photo in the batch (I)")
+        self.pin = QPushButton("Pin", checkable=True, autoDefault=False, toolTip="Pin for comparison (P)")
+        self.notes = QPushButton("Review…", autoDefault=False, toolTip="Record a photographer observation (R)")
+        for widget in (self.included, self.pin, self.notes):
+            layout.addWidget(widget)
+        for key, control in (("I", self.included), ("P", self.pin), ("R", self.notes),
+                             ("Left", self.previous), ("Right", self.next),
+                             ("Alt+Left", self.previous), ("Alt+Right", self.next)):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.activated.connect(control.click)
+
+    def set_choice(self, choice):
+        self.included.setChecked(choice.included)
+        self.pin.setChecked(choice.pinned)
+        self.pin.setText("Unpin" if choice.pinned else "Pin")
+        self.notes.setText("Notes…" if choice.review else "Review…")
+
+
 class PictureComparison(QWidget):
     SIDE_BY_SIDE, OVERLAY = range(2)
 
@@ -133,23 +177,31 @@ class PictureComparison(QWidget):
         self.center = QPointF(.5, .5)
         self._result_caption = result_caption
         self._shift_held = False
+        self._show_input = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.controls = QWidget()
-        toolbar = QHBoxLayout(self.controls)
+        self.toolbar = toolbar = QHBoxLayout(self.controls)
         toolbar.setContentsMargins(0, 0, 0, 0)
         self.mode = QComboBox(accessibleName="Comparison view")
         self.mode.addItems(["Side-by-side", "Overlay"])
-        toolbar.addWidget(QLabel("View"))
+        view_label = QLabel("View")
+        view_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        toolbar.addWidget(view_label)
+        self.mode.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         toolbar.addWidget(self.mode)
-        self.overlay_hint = QLabel("Hold Shift to view the input")
+        self.overlay_hint = QLabel("Shift · input", toolTip="Hold Shift to view the input")
+        self.overlay_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         toolbar.addWidget(self.overlay_hint)
         actions = QHBoxLayout()
-        actions.addWidget(self.controls)
-        actions.addStretch()
+        actions.addWidget(self.controls, 1)
+        actions.addStretch(1)
         self.zoom_controls = QWidget()
         zoom_row = QHBoxLayout(self.zoom_controls)
         zoom_row.setContentsMargins(0, 0, 0, 0)
+        self.zoom_label = QLabel("—", objectName="currentZoom", alignment=Qt.AlignmentFlag.AlignCenter)
+        self.zoom_label.setFixedWidth(self.fontMetrics().horizontalAdvance("1600.0%") + 4)
+        zoom_row.addWidget(self.zoom_label)
         for label, hint, action in (("−", "Zoom out", lambda: self.zoom(-1)),
                                     ("+", "Zoom in", lambda: self.zoom(1)),
                                     ("100%", "Show one image pixel per screen pixel", self.actual_size),
@@ -164,13 +216,14 @@ class PictureComparison(QWidget):
         pictures = QHBoxLayout()
         self.before = PicturePane("previewBefore", self)
         self.after = PicturePane("previewAfter", self)
-        source_label = QLabel(source_caption, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.source_label = source_label = QLabel(source_caption, alignment=Qt.AlignmentFlag.AlignCenter)
         self.result_label = QLabel(result_caption, alignment=Qt.AlignmentFlag.AlignCenter)
         self.source_pane = QWidget()
         self.result_pane = QWidget()
         for pane, caption, picture in ((self.source_pane, source_label, self.before),
                                        (self.result_pane, self.result_label, self.after)):
             column = QVBoxLayout(pane)
+            caption.setWordWrap(True)
             column.setContentsMargins(0, 0, 0, 0)
             column.addWidget(caption)
             column.addWidget(picture, 1)
@@ -181,6 +234,33 @@ class PictureComparison(QWidget):
         self.controls.setEnabled(False)
         self.overlay_hint.hide()
         self.result_pane.setVisible(not source_only)
+        self._refresh_zoom = QTimer(self, interval=0, singleShot=True)
+        self._refresh_zoom.timeout.connect(self._show_scale)
+        self.before.installEventFilter(self)
+        self.after.installEventFilter(self)
+
+    def view_state(self):
+        return self.mode.currentIndex(), self._magnification, QPointF(self.center)
+
+    def restore_view(self, state):
+        mode, magnification, center = state
+        self.mode.setCurrentIndex(mode)
+        self.center = QPointF(center)
+        self._magnification = magnification
+        if self.controls.isEnabled():
+            self._show_mode(mode)
+        self._show_scale()
+        self.before.update()
+        self.after.update()
+
+    def _show_scale(self):
+        if self.zoom_controls.isEnabled():
+            zoom = 100 * self.scale() * self.devicePixelRatioF()
+            self.zoom_label.setText(f"{zoom:.1f}%" if zoom < 100 else f"{zoom:.0f}%")
+
+    def reveal_input(self, enabled):
+        self._show_input = enabled
+        self._show_mode(self.mode.currentIndex())
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -193,7 +273,9 @@ class PictureComparison(QWidget):
 
     def eventFilter(self, watched, event):
         kind = event.type()
-        if kind == QEvent.Type.WindowDeactivate and watched is self.window():
+        if kind == QEvent.Type.Resize and watched in (self.before, self.after):
+            self._refresh_zoom.start()
+        elif kind == QEvent.Type.WindowDeactivate and watched is self.window():
             self._set_shift_held(False)
         elif (kind in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
               and isinstance(watched, QWidget) and watched.window() is self.window()):
@@ -223,6 +305,7 @@ class PictureComparison(QWidget):
 
     def _move_center(self, delta):
         point = self.center + delta
+        self._show_scale()
         self.center = QPointF(max(0, min(1, point.x())), max(0, min(1, point.y())))
         self.before.update()
         self.after.update()
@@ -242,12 +325,14 @@ class PictureComparison(QWidget):
 
     def actual_size(self):
         self._magnification = 1.0
+        self._show_scale()
         self.before.update()
         self.after.update()
 
     def fit(self):
         self._magnification = None
         self.center = QPointF(.5, .5)
+        self._show_scale()
         self.before.update()
         self.after.update()
 
@@ -257,13 +342,16 @@ class PictureComparison(QWidget):
 
     def _show_mode(self, index):
         overlay = index == self.OVERLAY
-        self.overlay_hint.setVisible(overlay)
-        self.source_pane.setVisible(not overlay or self._shift_held)
-        self.result_pane.setVisible(not overlay or not self._shift_held)
+        self.overlay_hint.setVisible(overlay and not self._show_input)
+        before = self._shift_held or self._show_input
+        self.source_pane.setVisible(not overlay or before)
+        self.result_pane.setVisible(not overlay or not before)
+        self._refresh_zoom.start()
 
     def display(self, preview):
         self.before.show_pixels(preview.original)
         self.zoom_controls.setEnabled(True)
+        self._refresh_zoom.start()
         if preview.result is not None:
             self.after.show_pixels(preview.result)
             self.result_label.setText(preview.result_caption or self._result_caption)
@@ -274,6 +362,8 @@ class PictureComparison(QWidget):
     def clear(self):
         self.before.show_pixels(None)
         self.after.show_pixels(None)
+        self.zoom_controls.setEnabled(False)
+        self.zoom_label.setText("—")
 
 
 class RenderProgressDialog(QDialog):
@@ -303,6 +393,8 @@ class PictureWindow(QDialog):
         super().__init__(parent)
         self.resize(850, 650)
         layout = QVBoxLayout(self)
+        self.photos = PhotoActions()
+        layout.addWidget(self.photos)
         self.comparison = PictureComparison("Source", "Pipeline result", source_only=True)
         layout.addWidget(self.comparison, 1)
         self.statistics = QLabel(objectName="previewStatistics", wordWrap=True)
@@ -320,11 +412,11 @@ class PictureWindow(QDialog):
         self.warning_picker.currentIndexChanged.connect(self._show_warning)
         layout.addWidget(self.warning_panel)
         actions = QHBoxLayout()
-        self.previous = QPushButton("Previous", autoDefault=False)
-        self.position = QLabel()
-        self.next = QPushButton("Next", autoDefault=False)
-        for widget in (self.previous, self.position, self.next):
-            actions.addWidget(widget)
+        self.previous, self.position, self.next = self.photos.previous, self.photos.position, self.photos.next
+        self.operations = QPushButton("Edit operation…", objectName="previewOperation", autoDefault=False)
+        self.operations.setMenu(QMenu(self.operations))
+        self.operations.hide()
+        actions.addWidget(self.operations)
         self.processed = False
         self.feedback = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         actions.addWidget(self.feedback, 1)
@@ -337,6 +429,16 @@ class PictureWindow(QDialog):
         self.render_dialog.message.setTextFormat(Qt.TextFormat.PlainText)
         self.finished.connect(self.render_dialog.hide)
         self.finished.connect(self.comparison.clear)
+
+    def set_operations(self, stages):
+        menu = self.operations.menu()
+        menu.clear()
+        for pos, item in enumerate(stages, 1):
+            extra = " · Off" if not item.stage.enabled else ""
+            action = menu.addAction(f"{pos:02d}  {item.title}{extra}")
+            action.setEnabled(not item.issues)
+            action.triggered.connect(lambda _, key=item.stage.id: self.edit_stage.emit(key))
+        self.operations.setVisible(bool(stages))
 
     def _show_warning(self, index):
         if index >= 0:

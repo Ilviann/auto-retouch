@@ -16,7 +16,7 @@ DESCRIPTOR = OperationDescriptor(
     ),
     changes_pixels=True, neutral_picker=True,
     inference_runtime="onnxruntime", backends=("cpu", "directml", "cuda"),
-)
+    description="Neutralize a color cast automatically or by sampling a neutral area.")
 
 
 def sample_neutral(state, x, y):

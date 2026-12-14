@@ -12,11 +12,11 @@ RADIUS = Parameter("radius", "Radius (px)", 3.0, 0.5, 32.0)
 LOW_PASS = OperationDescriptor(
     "core.low_pass", 1, "Low Pass", parameters=(RADIUS,), changes_pixels=True,
     inference_runtime="onnxruntime", backends=("cpu", "directml", "cuda"),
-)
+    description="Soften fine detail while retaining broader changes in tone.")
 HIGH_PASS = OperationDescriptor(
     "core.high_pass", 1, "High Pass", parameters=(RADIUS,), changes_pixels=True,
     inference_runtime="onnxruntime", backends=("cpu", "directml", "cuda"),
-)
+    description="Isolate fine detail around neutral gray for sharpening and texture work.")
 
 TILE_HEIGHT = 512
 TILE_WIDTH = 1024

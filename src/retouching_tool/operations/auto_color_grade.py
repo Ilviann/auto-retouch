@@ -9,13 +9,16 @@ from ..pipeline.image_state import ImageState
 MODEL = ModelManifest(
     "csrnet-color-grade", "60f19c2350d379bd4bb7a19da34be44fd451d829",
     (ModelFile("csrnet/60f19c23/pytorch_model.pt",
-               "d9e9f3182b5bfa609f34c3c8322046438759585bf77c708cbe1b8a8761bc29ea"),),
+               "d9e9f3182b5bfa609f34c3c8322046438759585bf77c708cbe1b8a8761bc29ea",
+               "https://www.modelscope.ai/models/iic/cv_csrnet_image-color-enhance-models/resolve/"
+               "60f19c2350d379bd4bb7a19da34be44fd451d829/pytorch_model.pt", 307_983),),
     ("cpu", "cuda"), "https://www.modelscope.ai/models/iic/cv_csrnet_image-color-enhance-models",
     "The publisher declares Apache License 2.0 on the model card at the pinned checkpoint revision.")
 DESCRIPTOR = OperationDescriptor(
     "retouch.auto_color_grade", 1, "Auto color grade",
     parameters=(Parameter("strength", "Strength", 0.5, 0, 1, preview_on_change=True),),
-    changes_pixels=True, model_refs=(MODEL.ref,), backends=MODEL.backends, inference_runtime="pytorch")
+    changes_pixels=True, model_refs=(MODEL.ref,), backends=MODEL.backends, inference_runtime="pytorch",
+    description="Apply a learned color and tone adjustment to the entire image.")
 
 
 class AutoColorGrade:

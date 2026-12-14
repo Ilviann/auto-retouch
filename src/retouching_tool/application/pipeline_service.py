@@ -1,5 +1,6 @@
 """Transactional pipeline editing and local readiness, without GUI dependencies."""
 
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -17,6 +18,7 @@ from ..operations.facial_features import MODEL as FACIAL_FEATURES_MODEL
 from ..operations.exposed_skin import MODEL as EXPOSED_SKIN_MODEL
 from ..pipeline.assets import ModelCatalog
 from ..pipeline.definition import PipelineDefinition, parse_pipeline
+from ..pipeline.guidance import guidance, inputs_for
 from ..pipeline.registry import application_registry
 from ..pipeline.validation import validate_pipeline
 from .state import WorkspaceState
@@ -50,6 +52,53 @@ class PipelineService:
         self.status = validate_pipeline(PipelineDefinition(UNTITLED_PIPELINE), self.registry,
                                         self.catalog, checkpoints, backend, pytorch_backend)
         self._saved_definition = self.status.definition
+        self._undo = deque(maxlen=50)
+        self._redo = deque(maxlen=50)
+        self._forced_off = set()
+
+    @property
+    def can_undo(self):
+        return bool(self._undo)
+
+    @property
+    def can_redo(self):
+        return bool(self._redo)
+
+    def modified_stages(self):
+        saved = self._saved_definition
+        previous = {s.id: (i, s) for i, s in enumerate(saved.stages)} if saved else {}
+        return {s.id for i, s in enumerate(self.status.definition.stages) if previous.get(s.id) != (i, s)}
+
+    def _clear_history(self):
+        self._undo.clear()
+        self._redo.clear()
+        self._forced_off = {item.stage.id for item in self.status.stages if item.issues}
+
+    def _apply_edit(self, definition):
+        previous = self.status.definition
+        checked = self._commit(definition, edit=True, write_unchanged=False)
+        if previous != checked.definition:
+            self._undo.append(previous)
+            self._redo.clear()
+        return checked
+
+    def _restore_edit(self, source, destination):
+        if not source:
+            return self.status
+        previous = self.status.definition
+        # History cannot turn an operation back on after its model was forced off.
+        stages = tuple(replace(s, enabled=False) if s.id in self._forced_off else s
+                       for s in source[-1].stages)
+        checked = self._commit(replace(previous, stages=stages), edit=True)
+        source.pop()
+        destination.append(previous)
+        return checked
+
+    def undo(self):
+        return self._command(lambda: self._restore_edit(self._undo, self._redo))
+
+    def redo(self):
+        return self._command(lambda: self._restore_edit(self._redo, self._undo))
 
     @property
     def has_unsaved_changes(self):
@@ -71,8 +120,32 @@ class PipelineService:
         return self.registry.descriptor(stage.operation, stage.operation_version).execution_backend(
             self.backend, self.pytorch_backend)
 
-    def _commit(self, definition, *, persist=True, write_unchanged=True, **state_fields):
-        checked = validate_pipeline(definition, self.registry, self.catalog, self.checkpoints, self.backend, self.pytorch_backend)
+    def guidance(self, stage_id, *, standalone=False, stage=None):
+        statuses = self.status.stages
+        position = next(i for i, item in enumerate(statuses) if item.stage.id == stage_id)
+        return guidance(statuses, self.registry, position, standalone=standalone, stage=stage)
+
+    def choice_readiness(self, descriptor, model_ref):
+        """Fast catalog hints. Adding an operation always goes through pipeline validation."""
+        device = descriptor.execution_backend(self.backend, self.pytorch_backend)
+        if device not in descriptor.backends:
+            return "Prepared device unavailable"
+        if model_ref:
+            model = self.catalog.manifest(model_ref)
+            if not model or any(not (self.checkpoints / file.relative_path).is_file() for file in model.files):
+                return "Missing files · open AI models"
+            if any(item.issues and item.stage.model_ref == model_ref for item in self.status.stages):
+                return "Check files in AI models"
+        available = inputs_for(self.status.stages, self.registry)
+        missing = [spec for spec in descriptor.requires if spec not in available]
+        if missing:
+            return "Needs " + ", ".join(next((d.title for d in self.registry.descriptors()
+                                             if spec in d.provides), spec.key) for spec in missing)
+        return "Files present · checked when added" if model_ref else "Ready"
+
+    def _commit(self, definition, *, persist=True, write_unchanged=True, edit=False, **state_fields):
+        checked = validate_pipeline(definition, self.registry, self.catalog, self.checkpoints, self.backend,
+                                    self.pytorch_backend, edit=edit)
         if persist and self.autosave is not None and (write_unchanged or checked.definition != self.status.definition):
             self._persist(checked.definition, **state_fields)
         self._apply_status(checked)
@@ -81,6 +154,7 @@ class PipelineService:
     def _apply_status(self, checked):
         previous = {s.stage.id: s for s in self.status.stages}
         self.status = checked
+        self._forced_off.update(item.stage.id for item in checked.stages if item.issues)
         for stage in checked.stages:
             old = previous.get(stage.stage.id)
             context = dict(stage_instance_id=stage.stage.id, operation=stage.stage.operation,
@@ -125,6 +199,7 @@ class PipelineService:
     def new_pipeline(self):
         def action():
             checked = self._commit(PipelineDefinition(UNTITLED_PIPELINE), preset=None)
+            self._clear_history()
             self.preset_path = None
             self._saved_definition = checked.definition
             self.preset_notice = ""
@@ -135,6 +210,7 @@ class PipelineService:
         def action():
             definition = _name_untitled_pipeline(parse_pipeline(read_json(path), self.registry), path)
             checked = self._commit(definition, persist=persist, preset=str(path.absolute()))
+            self._clear_history()
             self.preset_path, self._saved_definition = path, definition
             self.preset_notice = ""
             return checked
@@ -178,8 +254,10 @@ class PipelineService:
         return self.status
 
     def load_data(self, data, *, persist=True):
-        return self._command(lambda: self._commit(_name_untitled_pipeline(parse_pipeline(data, self.registry)),
-                                                  persist=persist))
+        checked = self._command(lambda: self._commit(_name_untitled_pipeline(parse_pipeline(data, self.registry)),
+                                                     persist=persist))
+        self._clear_history()
+        return checked
 
     def save(self, path: Path):
         definition = _name_untitled_pipeline(self.status.definition, path)
@@ -204,6 +282,10 @@ class PipelineService:
     def recheck(self, *, write_unchanged=True):
         return self._command(lambda: self._commit(self.status.definition, write_unchanged=write_unchanged))
 
+    def refresh_availability(self):
+        # StageSession independently verifies all model files when a stage actually runs.
+        return self._command(lambda: self._commit(self.status.definition, edit=True, write_unchanged=False))
+
     def preflight(self, *, write_unchanged=True):
         status = self.recheck(write_unchanged=write_unchanged)
         if not status.executable:
@@ -226,21 +308,23 @@ class PipelineService:
                 raise RetouchingError("STAGE_UNKNOWN", f"No stage instance {stage_id}")
             data = self.status.definition.to_json()
             data["stages"] = [transform(s) if s["id"] == stage_id else s for s in data["stages"]]
-            return self._commit(parse_pipeline(data, self.registry))
+            return self._apply_edit(parse_pipeline(data, self.registry))
         return self._command(action, stage_instance_id=stage_id, image_id=image_id)
 
     def set_enabled(self, stage_id, enabled):
         def change(stage):
             if type(enabled) is not bool:
                 raise RetouchingError("STAGE_ENABLE_INVALID", "Enabled must be boolean")
-            if enabled:
-                descriptor = self.registry.descriptor(stage["operation"], stage["operation_version"])
-                device = descriptor.execution_backend(self.backend, self.pytorch_backend)
-                issues = self.catalog.check(stage.get("model_ref"), self.checkpoints, device)
-                if issues or device not in descriptor.backends:
-                    raise RetouchingError("STAGE_UNAVAILABLE", "; ".join(i.message for i in issues) or "Operation backend unsupported")
             return {**stage, "enabled": enabled}
-        return self._edit(stage_id, change)
+        status = self._edit(stage_id, change)
+        if enabled:
+            item = next(item for item in status.stages if item.stage.id == stage_id)
+            if item.issues:
+                error = RetouchingError("STAGE_UNAVAILABLE", "; ".join(i.message for i in item.issues))
+                self.diagnostics.emit(error.code, str(error), component="pipeline", level="ERROR", stage_instance_id=stage_id)
+                raise error
+            self._forced_off.discard(stage_id)
+        return status
 
     def set_parameters(self, stage_id, parameters, *, image_id=None):
         return self._edit(stage_id, lambda stage: {**stage, "parameters": parameters}, image_id=image_id)
@@ -262,14 +346,27 @@ class PipelineService:
         def action():
             data = self.status.definition.to_json()
             data["stages"].append(stage_data)
-            return self._commit(parse_pipeline(data, self.registry))
+            return self._apply_edit(parse_pipeline(data, self.registry))
         return self._command(action)
+
+    def duplicate(self, stage_id):
+        def action():
+            data = self.status.definition.to_json()
+            for index, stage in enumerate(data["stages"]):
+                if stage["id"] == stage_id:
+                    data["stages"].insert(index + 1, {**stage, "id": uuid4().hex})
+                    return self._apply_edit(parse_pipeline(data, self.registry))
+            raise RetouchingError("STAGE_UNKNOWN", f"No stage instance {stage_id}")
+        return self._command(action, stage_instance_id=stage_id)
+
+    def reset_parameters(self, stage_id):
+        return self.set_parameters(stage_id, {})
 
     def remove(self, stage_id):
         def action():
             if stage_id not in {s.id for s in self.status.definition.stages}:
                 raise RetouchingError("STAGE_UNKNOWN", f"No stage instance {stage_id}")
-            return self._commit(replace(self.status.definition, stages=tuple(s for s in self.status.definition.stages if s.id != stage_id)))
+            return self._apply_edit(replace(self.status.definition, stages=tuple(s for s in self.status.definition.stages if s.id != stage_id)))
         return self._command(action)
 
     def reorder(self, stage_ids):
@@ -277,5 +374,5 @@ class PipelineService:
             stages = {s.id: s for s in self.status.definition.stages}
             if len(stage_ids) != len(stages) or set(stage_ids) != set(stages):
                 raise RetouchingError("STAGE_ORDER_INVALID", "Reorder must contain every stage id exactly once")
-            return self._commit(replace(self.status.definition, stages=tuple(stages[key] for key in stage_ids)))
+            return self._apply_edit(replace(self.status.definition, stages=tuple(stages[key] for key in stage_ids)))
         return self._command(action)

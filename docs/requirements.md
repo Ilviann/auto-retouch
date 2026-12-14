@@ -23,7 +23,7 @@ presets rather than fixed processing paths.
 | U11 | Save and load pipeline settings as JSON files. |
 | U12 | Automatically restore the last-used pipeline at application startup. |
 | U13 | Select a source folder and optionally search for photos recursively. All indexed source names must be unique ignoring extension and case, including across folders. List conflicting names, mark their thumbnails, and disable Start processing until the conflicts are resolved and sources rescanned. |
-| U14 | Require a destination folder before batch processing and reject a destination equal to the source folder. |
+| U14 | Require an output path before batch processing and reject a destination equal to the source folder. Provide a shortcut to a subfolder in the source directory. Create missing output folders when processing starts. |
 | U15 | When recursive search is enabled, also reject a destination inside the source folder. |
 | U16 | Display discovered source files in a thumbnail grid. Double-click a thumbnail to open its source preview. The preview window offers **Run pipeline** for that photo. Omit separate preview buttons above the photo list. |
 | U17 | Every image comparison offers **Side-by-side** and **Overlay**. Overlay shows the result by default and the input while Shift is held. Space has no preview action. Use a stage card's **Preview** or **Preview in pipeline** action to compare the selected stage's input and output in a modal window. The input is the source for **Preview** and the result of preceding enabled stages for **Preview in pipeline**. Edit that stage's parameters in the window, with automatic refresh or **Preview changes** as appropriate. Ask whether to save changed parameters when the window closes. |
@@ -47,7 +47,7 @@ presets rather than fixed processing paths.
 | U35 | App name: Auto ReTouch (exact capitalization). |
 | U36 | Every editable pipeline stage can be skipped by turning it off. |
 | U37 | A stage missing a required AI model file must be turned off and show an error status on its own UI card. |
-| U38 | Ask the user to download required AI model files and place them in the configured model folder (`models/` by default). Provide the model version, publisher link, required filenames and destination paths. |
+| U38 | Offer a separate window listing all models required by available operations, showing installation state, user-initiated downloads for missing files and progress. Keep manual installation available with version, publisher link, filenames and destination paths under the configured model folder (`models/` by default). |
 | U39 | Retouch all exposed human skin, including multiple people in one photo. Face/neck-only coverage is insufficient for the first version. |
 | U40 | Provide export settings. Support JPEG, JPEG XL, PNG, TIFF and BMP with format-specific controls. Omit EXIF when exporting BMP. |
 | U41 | Plan WebP and AVIF export support for later versions. |
@@ -94,6 +94,14 @@ presets rather than fixed processing paths.
 | U82 | Provide a separate Auto Levels stage that calculates and applies levels independently to every incoming photo. |
 | U83 | Provide an Auto color grade stage using the local CSRNet PyTorch checkpoint. |
 | U84 | Provide an optional Adaptive exposure correction (IAT) stage for the incoming photo, with the standard stage blending controls and local ONNX Runtime inference. |
+| U85 | Restore unchanged photo choices, add independent pins and review notes, provide a compact filterable contact sheet and protect unfinished batch disposal with confirmation. |
+| U86 | Explain operation effects, readiness, effective targets and unavailable preview inputs. Support reversible pipeline editing, explicit draft application and inspection across a pinned sample. Reuse validated results for display changes within bounded memory. |
+| U87 | Show actionable batch progress and per-photo outcomes, grouped causes, selection of failed photos for another batch and inspection of verified exports. |
+
+These updates were requested on 2026-12-14. The editable name `Exports`,
+the specific shortcuts, history and cache limits and the review tags are
+implementation defaults. Portrait acceptance, per-image parameter overrides
+and automatic preset changes are outside these desktop updates.
 
 ### Desktop workflow refinements approved on 2026-11-19
 
@@ -378,7 +386,8 @@ only faces cannot by themselves satisfy this scope.
     required model files, disabled/error cards on import and last-used restore,
     expected filenames/paths, activation prevention, recheck/recovery without
     auto-enabling, and dependency messages after a producer is disabled. Confirm
-    manual model installation and no silent stage omission from an active job.
+    manual installation and user-initiated downloads, checksum failures,
+    cancellation, recovery and no silent stage omission from an active job.
 18. **Export and resource planning:** verify format settings reach the exporter,
     supported metadata survives in JPEG, JPEG XL, PNG and TIFF, BMP omits EXIF, and output size assumptions remain visible. Check disk
     formulas on empty/single/mixed-resolution batches, shared/separate volumes,

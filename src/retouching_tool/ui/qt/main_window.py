@@ -3,8 +3,11 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPu
 
 from ... import APP_AUTHOR, PRODUCT_NAME, __version__
 from ...application.contracts import StartupSnapshot
+from .appearance import Appearance
 from .batch_panel import BatchPanel
 from .diagnostics_dialog import DiagnosticsDialog
+from .editor_task import ValidationProgress
+from .models_dialog import ModelsDialog
 from .pipeline_panel import PipelinePanel
 from .settings_dialog import SettingsDialog
 from .window_size import WindowSize
@@ -17,8 +20,8 @@ class MainWindow(QMainWindow):
         self.resize(1180, 760)
         content = QWidget()
         layout = QVBoxLayout(content)
-        title = QLabel(f"{PRODUCT_NAME} · by {APP_AUTHOR}")
-        title.setStyleSheet("font-size: 24px; font-weight: 600; padding: 8px 0;")
+        title = QLabel(PRODUCT_NAME)
+        title.setStyleSheet("font-size: 18px; font-weight: 600; padding: 2px 0;")
         heading = QHBoxLayout()
         heading.addWidget(title, 1)
         layout.addLayout(heading)
@@ -28,7 +31,15 @@ class MainWindow(QMainWindow):
             layout.addWidget(self.pipeline_page)
         else:
             WindowSize(self, "main", application)
+            self.appearance = Appearance(self, application)
             self.batch_panel = BatchPanel(snapshot.sources, application, self.pipeline_page)
+            heading.addWidget(self.appearance.selector)
+            models = QPushButton("AI models…", objectName="openModels")
+            models.clicked.connect(self._models)
+            self.pipeline_page.models_requested.connect(self._models)
+            heading.addWidget(models)
+            self.batch_panel.settings_available.connect(models.setEnabled)
+            models.setEnabled(self.batch_panel.folders.isEnabled())
             diagnostics = QPushButton("Diagnostics…", objectName="openDiagnostics")
             diagnostics.clicked.connect(lambda: self._diagnostics())
             heading.addWidget(diagnostics)
@@ -38,6 +49,10 @@ class MainWindow(QMainWindow):
             self.batch_panel.settings_available.connect(settings.setEnabled)
             settings.setEnabled(self.batch_panel.folders.isEnabled())
             heading.addWidget(settings)
+            about = QPushButton("About", objectName="about")
+            about.clicked.connect(lambda: QMessageBox.about(self, f"About {PRODUCT_NAME}",
+                f"{PRODUCT_NAME} {__version__}\nBy {APP_AUTHOR}\n\nLocal batch portrait processing."))
+            heading.addWidget(about)
             self.batch_panel.pipeline_locked.connect(self.pipeline_page.set_locked)
             self.batch_panel.operation_preview_available.connect(self.pipeline_page.set_preview_available)
             self.batch_panel.images.histogram_changed.connect(self.pipeline_page.set_source_histogram)
@@ -53,11 +68,20 @@ class MainWindow(QMainWindow):
             diagnostics_timer = QTimer(self, interval=500)
             def update_warning():
                 warning.setText("\n".join(filter(None, (application.diagnostics.failure, application.window_state_warning,
-                                                       self.batch_panel.preferences_warning))))
+                                                       self.batch_panel.preferences_warning,
+                                                       self.batch_panel.choices_warning))))
+                warning.setVisible(bool(warning.text()))
             diagnostics_timer.timeout.connect(update_warning)
             diagnostics_timer.start()
             update_warning()
         self.setCentralWidget(content)
+
+    def _models(self):
+        dialog = ModelsDialog(self, self.batch_panel.application)
+        dialog.refreshed.connect(self.pipeline_page._refresh_cards)
+        dialog.refreshed.connect(self.batch_panel.refresh_pipeline)
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.open()
 
     def _diagnostics(self, job_id=""):
         monitor = self.batch_panel.monitor
@@ -83,6 +107,14 @@ class MainWindow(QMainWindow):
         dialog.open()
 
     def closeEvent(self, event):
+        if any(dialog.isVisible() for dialog in self.findChildren(ValidationProgress)):
+            event.ignore()
+            return
+        for dialog in self.findChildren(ModelsDialog):
+            if dialog.pending is not None:
+                dialog.raise_()
+                event.ignore()
+                return
         if any(dialog.pending is not None for dialog in self.findChildren(SettingsDialog)):
             event.ignore()
             return

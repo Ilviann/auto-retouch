@@ -21,7 +21,8 @@ class WorkspaceState:
             return {"schema_version": 1}
         data = read_json(self.path, limit=STATE_LIMIT)
         if (not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != 1
-                or data.keys() - {"schema_version", "pipeline", "preset", "sources", "windows", "batch"}):
+                or data.keys() - {"schema_version", "pipeline", "preset", "sources", "windows", "batch",
+                                  "curation", "appearance", "thumbnail_size"}):
             raise RetouchingError("STATE_INVALID", f"Unsupported desktop state in {self.path}. Check its format.")
         return data
 
@@ -31,8 +32,25 @@ class WorkspaceState:
             if "windows" in changes:
                 windows = data.get("windows")
                 changes["windows"] = {**(windows if isinstance(windows, dict) else {}), **changes["windows"]}
-            if any(data.get(key) != value for key, value in changes.items()):
+            order_changed = False
+            if "curation" in changes:
+                # Most recently used first, bounded independently of the size limit on the file.
+                recent = data.get("curation", {})
+                choices = changes["curation"] = dict(changes["curation"])
+                if isinstance(recent, dict):
+                    for scope, saved in recent.items():
+                        if len(choices) >= 5:
+                            break
+                        choices.setdefault(scope, saved)
+                    order_changed = tuple(choices) != tuple(recent)
+            if order_changed or any(data.get(key) != value for key, value in changes.items()):
                 atomic_json(self.path, {**data, **changes}, limit=STATE_LIMIT)
+
+    def photo_choices(self, selection):
+        recent = self.read().get("curation", {})
+        if not isinstance(recent, dict):
+            raise RetouchingError("PHOTO_CHOICES_INVALID", f"Invalid saved photo choices in {self.path}")
+        return selection.restore(recent.get(selection.scope))
 
     def migrate(self, diagnostics):
         legacy = self.path.parent / ".state"

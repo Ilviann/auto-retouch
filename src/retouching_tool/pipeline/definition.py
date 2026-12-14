@@ -131,6 +131,7 @@ class OperationDescriptor:
     neutral_picker: bool = False
     ordered_parameter_pairs: tuple[tuple[str, str], ...] = ()
     input_histogram: bool = False
+    description: str = ""
 
     @property
     def editable_parameters(self):

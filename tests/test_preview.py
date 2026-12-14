@@ -148,6 +148,35 @@ class PreviewTests(unittest.TestCase):
         with self.assertRaisesRegex(RetouchingError, "stage that changes pixels"):
             self.service.picture(*args, "analysis", stage_id="statistics-after", show_affected_areas=True)
 
+    def test_display_only_changes_reuse_blended_stage_within_budget(self):
+        comparison = self.service.stage_comparison(self.index, self.item.image_id, "exposure-reference",
+                                                   through_stage=True)
+        with patch.object(self.service, "_process_stage", wraps=self.service._process_stage) as process:
+            settings = {"stops": 1.125, "blend": .73}
+            result = comparison.render("one", settings)
+            marked = comparison.render("two", settings, mode=StagePreviewMode.AFFECTED)
+            diff = comparison.render("three", settings, mode=StagePreviewMode.DIFFERENCE)
+            self.assertEqual(process.call_count, 2)  # Upstream statistics and the edit, once each.
+            self.assertNotEqual(marked.result, diff.result)
+            self.assertEqual(comparison.render("four", settings).result, result.result)
+            self.assertEqual(process.call_count, 2)
+            comparison.render("edit", {"stops": 1})
+            self.assertEqual(process.call_count, 3)
+            comparison.render("approval", settings, resize_approvals=("exposure-reference",))
+            self.assertEqual(process.call_count, 5)
+            comparison.clear()
+            self.assertIsNone(comparison._baseline)
+            self.assertIsNone(comparison._blended)
+            with patch("retouching_tool.application.preview.COMPARISON_PIXEL_BUDGET", 1):
+                comparison.render("large", settings)
+                comparison.render("again", settings, mode=StagePreviewMode.DIFFERENCE)
+                self.assertIsNone(comparison._blended)
+                self.assertEqual(process.call_count, 8)
+            self.path.unlink()
+            with self.assertRaises(RetouchingError):
+                comparison.render("stale", settings)
+            self.assertIsNone(comparison._baseline)
+
     def test_pixel_difference_displays_absolute_linear_rgb_after_blending(self):
         path = self.source / "stripes.png"
         height = 1601

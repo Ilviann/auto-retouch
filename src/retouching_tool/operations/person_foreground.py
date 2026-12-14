@@ -13,13 +13,16 @@ from .onnx_session import open_session
 MODEL = ModelManifest(
     "opencv-pphumanseg-2023mar", "2023mar-fp32",
     (ModelFile("human_segmentation_pphumanseg_2023mar.onnx",
-               "552d8a984054e59b5d773d24b9b12022b22046ceb2bbc4c9aaeaceb36a9ddf24"),),
+               "552d8a984054e59b5d773d24b9b12022b22046ceb2bbc4c9aaeaceb36a9ddf24",
+               "https://huggingface.co/opencv/human_segmentation_pphumanseg/resolve/"
+               "e876e63603f6c65c1a22576bfd5fc7c07ecf9eb9/human_segmentation_pphumanseg_2023mar.onnx", 6_163_938),),
     ("cpu", "directml", "cuda"),
     "https://huggingface.co/opencv/human_segmentation_pphumanseg/blob/main/human_segmentation_pphumanseg_2023mar.onnx",
     "Apache-2.0 for all files, including the ONNX weights: https://huggingface.co/opencv/human_segmentation_pphumanseg#license",
 )
 DESCRIPTOR = OperationDescriptor("analysis.person_foreground", 1, "Person foreground (AI)",
-    parameters=SCALING_PARAMETERS, provides=(PERSON_FOREGROUND,), model_refs=(MODEL.ref,), backends=MODEL.backends)
+    parameters=SCALING_PARAMETERS, provides=(PERSON_FOREGROUND,), model_refs=(MODEL.ref,), backends=MODEL.backends,
+    description="Separate people from the background and preview the foreground mask.")
 MODEL_SIZE = 192
 SCORES = "save_infer_model/scale_0.tmp_1"
 

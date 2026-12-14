@@ -14,7 +14,7 @@ from ..imaging.jpeg import JpegHeader
 from ..imaging.source import SOURCE_EXTENSIONS, inspect_source_header
 from ..pipeline.image_state import RGB_FLOAT32_BYTES_PER_PIXEL
 from ..storage.artifacts import MANIFEST_LIMIT
-from ..storage.batch_paths import (FileStamp, current_file_stamp, directory_chain, existing_output_stamp, file_identity,
+from ..storage.batch_paths import (FileStamp, create_directory_chain, current_file_stamp, directory_chain, existing_output_stamp, file_identity,
                                    is_reparse, output_path, probe_writable, resolve_folder)
 from ..storage.tiff_pixels import TIFF_OVERHEAD_LIMIT
 
@@ -127,6 +127,8 @@ class BatchPlan:
     images: tuple[PlannedImage, ...]
     budget: SpaceBudget
     volumes: tuple[VolumeBudget, ...]
+    destination_parent: Path
+    parent_identity: tuple[int, int]
 
     @property
     def ready(self) -> bool:
@@ -294,15 +296,19 @@ class BatchService:
             if isinstance(settings, JxlSettings):
                 require_jxl()
             selected = self._select(index, selected_ids)
-            destination, scratch, scratch_parent = self.validate_folders(index, destination)
+            destination, dest_parent, scratch, scratch_parent = self.validate_folders(index, destination)
+            parent_identity = file_identity(dest_parent.stat())
             planned = self._plan_images(selected, destination, context, settings)
-            probes = {(destination, False): None}
+            probes = {(dest_parent, dest_parent != destination): None}
             if check_outputs:
-                planned, probes = self._check_outputs(planned, destination, scratch, index, existing_decision, context)
+                planned, output_probes = self._check_outputs(planned, destination, scratch, index, existing_decision, context)
+                if dest_parent == destination:
+                    probes = output_probes
             budget = _space_budget([p.source for p in planned if not p.skip], mode, extra_scratch_bytes, settings)
-            volumes = volume_budgets(((destination, destination, budget.output_bytes),
+            volumes = volume_budgets(((destination, dest_parent, budget.output_bytes),
                                       (scratch, scratch_parent, budget.scratch_bytes)))
-            plan = BatchPlan(index.index_id, mode, destination, scratch, planned, budget, volumes)
+            plan = BatchPlan(index.index_id, mode, destination, scratch, planned, budget, volumes,
+                             dest_parent, parent_identity)
             if plan.ready and budget.scratch_bytes:
                 probes[scratch_parent, True] = None  # Processing needs an application-owned child directory.
                 for directory, needs_subdirectory in probes:
@@ -346,17 +352,20 @@ class BatchService:
 
     def validate_folders(self, index, destination):
         try:
-            destination, _ = resolve_folder(Path(destination))
+            if not destination or not str(destination).strip():
+                raise ValueError("Empty destination")
+            destination, dest_parent = resolve_folder(Path(destination), allow_missing=True)
         except (TypeError, OSError, ValueError) as exc:
-            raise RetouchingError("DESTINATION_INVALID", "Select an existing, accessible destination folder.") from exc
+            raise RetouchingError("DESTINATION_INVALID", "Choose a valid destination with an accessible parent folder.") from exc
         try:
             scratch, scratch_parent = resolve_folder(self.scratch, allow_missing=True)
         except (OSError, ValueError) as exc:
             raise RetouchingError("SCRATCH_INVALID", f"Choose an accessible temporary folder in settings: {self.scratch}") from exc
 
-        destination_chain = directory_chain(destination)
+        destination_chain = directory_chain(dest_parent)
+        existing = dest_parent == destination
         scratch_chain = directory_chain(scratch_parent)
-        if destination == scratch or (scratch == scratch_parent and destination_chain[0] == scratch_chain[0]):
+        if destination == scratch or (existing and scratch == scratch_parent and destination_chain[0] == scratch_chain[0]):
             raise RetouchingError("SCRATCH_IS_DESTINATION", "Choose distinct folders for temporary artifacts and exports.")
         for root in index.roots:
             try:
@@ -365,7 +374,7 @@ class BatchService:
                 raise RetouchingError("SOURCE_CHANGED", f"Cannot reopen source folder {root.path}. Re-index the sources.") from exc
             if not unchanged:
                 raise RetouchingError("SOURCE_CHANGED", f"Source folder changed: {root.path}. Re-index the sources.")
-            if destination == root.path or destination_chain[0] == root.identity:
+            if destination == root.path or (existing and destination_chain[0] == root.identity):
                 raise RetouchingError("DESTINATION_IS_SOURCE", f"Choose a destination distinct from source {root.path}.")
             if index.recursive and (destination.is_relative_to(root.path) or root.identity in destination_chain):
                 raise RetouchingError("DESTINATION_INSIDE_SOURCE", f"Choose a destination outside recursively indexed source {root.path}.")
@@ -373,7 +382,23 @@ class BatchService:
             nested_scratch = scratch.is_relative_to(root.path) or root.identity in scratch_chain
             if same_scratch or (index.recursive and nested_scratch):
                 raise RetouchingError("SCRATCH_INSIDE_SOURCE", f"Choose a temporary folder outside the scanned source {root.path}.")
-        return destination, scratch, scratch_parent
+        return destination, dest_parent, scratch, scratch_parent
+
+    def prepare_destination(self, index, plan, job_id):
+        """Only the Start command may create the reviewed output directory."""
+        try:
+            identity = create_directory_chain(plan.destination, plan.destination_parent, plan.parent_identity)
+            actual, existing, scratch, _ = self.validate_folders(index, plan.destination)
+            if (actual != plan.destination or existing != actual or scratch != plan.scratch
+                    or file_identity(actual.stat()) != identity):
+                raise OSError("The destination or temporary folder changed during preparation.")
+        except OSError as exc:
+            raise RetouchingError("DESTINATION_CREATE_FAILED",
+                f"Cannot prepare {plan.destination}. Check the folder name and write permissions, then retry.") from exc
+        if plan.destination_parent != actual:
+            self.diagnostics.emit("DESTINATION_CREATED", "Created the export folder.", component="batch",
+                                  job_id=job_id, index_id=index.index_id, destination_path=actual)
+        return identity
 
     @staticmethod
     def _plan_images(selected, destination, context, settings):

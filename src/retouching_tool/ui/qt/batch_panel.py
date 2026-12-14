@@ -2,6 +2,7 @@
 
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from functools import partial
 from math import ceil
 from pathlib import Path
@@ -9,18 +10,20 @@ from time import monotonic
 from uuid import uuid4
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QPainter, QPalette
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGroupBox,
                               QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit,
                               QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter,
-                              QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                              QStyle, QStyleOptionFrame, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...application.batch import ExistingOutputDecision, ExistingOutputs
+from ...application.curation import PhotoSelection, comparison_label, review_report
 from ...errors import ResizeApprovalRequired, RetouchingError
 from ...imaging.source import SOURCE_EXTENSIONS
 from ...imaging.export_settings import FORMATS, BmpSettings, JpegSettings, JxlSettings, PngSettings, TiffSettings, encode_settings
 from .photo_grid import PhotoGrid
-from .picture_window import PictureWindow
+from .photo_review import PhotoReview
+from .picture_window import PictureComparison, PictureWindow
 from .stage_preview_window import StagePreviewWindow, confirm_resize
 from .window_size import WindowSize
 
@@ -48,16 +51,19 @@ def _row(*widgets):
     return row
 
 
-def _table(name, headers, path_column):
-    table = QTableWidget(0, len(headers))
-    table.setObjectName(name)
+def _result_table():
+    headers = ("Source photo", "Result", "Attempts", "Warnings", "Stages")
+    table = QTableWidget(0, len(headers), objectName="jobImages")
     table.setHorizontalHeaderLabels(headers)
     table.verticalHeader().hide()
     table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
     table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
     header = table.horizontalHeader()
-    header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-    header.setSectionResizeMode(path_column, QHeaderView.ResizeMode.Stretch)
+    # Measuring all rows on every cell update can stall the worker log reader.
+    # Only the photo column needs to stretch. Keep the others user-adjustable.
+    header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+    for column, sample in enumerate(("Exported with warnings", *headers[2:]), 1):
+        header.resizeSection(column, header.fontMetrics().horizontalAdvance(sample) + 26)
     return table
 
 
@@ -95,16 +101,51 @@ def confirm_existing_outputs(parent, collisions):
     return None
 
 
+class FolderField(QLineEdit):
+    """Keep both drive and leaf visible. Editing, selection and clipboard always use the full path."""
+
+    def paintEvent(self, event):
+        if self.hasFocus() or not self.text():
+            return super().paintEvent(event)
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        style = self.style()
+        rect = style.subElementRect(QStyle.SubElement.SE_LineEditContents, option, self).adjusted(2, 0, -2, 0)
+        label = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideMiddle, rect.width())
+        if label == self.text():
+            return super().paintEvent(event)
+        with QPainter(self) as painter:
+            style.drawPrimitive(QStyle.PrimitiveElement.PE_PanelLineEdit, option, painter, self)
+            style.drawItemText(painter, rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                               option.palette, self.isEnabled(), label, QPalette.ColorRole.Text)
+
+
 class ProcessingDialog(QDialog):
     def __init__(self, parent, confirm_break):
         super().__init__(parent)
         self.setWindowTitle("Processing")
-        self.resize(720, 460)
+        self.resize(840, 540)
         self.break_button = _button("Break", "cancelJob", confirm_break)
         self.close_button = _button("Close", "closeProcessing", self.reject)
 
+    def confirm_discard(self):
+        question = QMessageBox(self)
+        question.setWindowTitle("Discard unfinished batch?")
+        question.setIcon(QMessageBox.Icon.Warning)
+        question.setText("Discard the remaining work, saved progress and batch report?")
+        question.setInformativeText("Completed exports will be kept. To save the report first, keep the batch open "
+                                    "and choose Export warnings and errors. You can skip existing files in a new batch.")
+        keep = question.addButton("Keep batch open", QMessageBox.ButtonRole.RejectRole)
+        discard = question.addButton("Discard batch", QMessageBox.ButtonRole.DestructiveRole)
+        question.setDefaultButton(keep)
+        question.setEscapeButton(keep)
+        question.exec()
+        return question.clickedButton() is discard
+
     def reject(self):
         if self.close_button.isEnabled():
+            if self.parent().unfinished and not self.confirm_discard():
+                return
             super().reject()
         elif self.break_button.isEnabled():
             self.break_button.click()
@@ -123,8 +164,16 @@ class BatchPanel(QWidget):
         self._sources = sources
         self._index = None
         self._indexed_sources = ()
-        self._scan_selection = None
+        self._selection = None
+        self._rescan = False
+        self._choices_timer = QTimer(self, singleShot=True, interval=450)
+        self._choices_timer.timeout.connect(self._save_choices)
+        self.choices_warning = ""
+        self._path_warning = ""
         self._picture_id = None
+        self._return_photo = None
+        self._return_view = None
+        self._stage_comparison = None
         self._navigating = False
         self.pipeline = pipeline
         self._plan = None
@@ -155,6 +204,7 @@ class BatchPanel(QWidget):
         workspace.setContentsMargins(0, 0, 0, 0)
         workspace.addWidget(self._build_folders())
         splitter = QSplitter()
+        splitter.setHandleWidth(10)
         splitter.setChildrenCollapsible(False)
         splitter.addWidget(pipeline)
         self.setup_scroll = QScrollArea(widgetResizable=True)
@@ -164,7 +214,7 @@ class BatchPanel(QWidget):
         splitter.addWidget(self.setup_scroll)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([430, 790])
+        splitter.setSizes([374, 806])
         workspace.addWidget(splitter, 1)
         self.readiness = _label("batchReadiness")
         self.choose_preset = _button("Choose a preset…", "choosePreset", pipeline.presets.showPopup)
@@ -173,6 +223,13 @@ class BatchPanel(QWidget):
         footer.setStretch(0, 1)
         workspace.addLayout(footer)
         self._restore_preferences()
+        self.images.currentRowChanged.connect(self._choices_changed)
+        self.images.verticalScrollBar().valueChanged.connect(self._choices_changed)
+        self.images.marked.connect(self._marks_changed)
+        self.images.review_requested.connect(self._review)
+        self.images.dropped.connect(self._drop_sources)
+        self.filter.currentIndexChanged.connect(self._filter_images)
+        self.thumbnail_size.currentIndexChanged.connect(self._resize_tiles)
         self._update_export_summary()
         self._preferences_timer = QTimer(self, singleShot=True, interval=300)
         self._preferences_timer.timeout.connect(self._save_preferences)
@@ -194,26 +251,54 @@ class BatchPanel(QWidget):
             self._scan()
 
     def _build_folders(self):
-        self.folders = QGroupBox("Sources and destination")
-        form = QFormLayout(self.folders)
-        self.source_text = QLineEdit(readOnly=True, placeholderText="Select a folder or photo files")
+        self.folders = QWidget()
+        outer = QVBoxLayout(self.folders)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.source_text = FolderField(readOnly=True, placeholderText="Select a folder or photo files",
+                                       accessibleName="Source photos")
         self.source_text.setObjectName("batchSources")
         self._show_sources()
-        form.addRow("Sources", _row(self.source_text,
-                    _button("Choose folder…", "chooseSourceFolder", self._choose_folder),
-                    _button("Choose photos…", "chooseSourceFiles", self._choose_files)))
-        self.recursive = QCheckBox("Include subfolders")
-        self.recursive.setObjectName("batchRecursive")
-        self.scan = _button("Rescan source folder", "scanSources", self._scan)
-        scan_row = _row(self.recursive)
-        scan_row.addStretch()
-        scan_row.addWidget(self.scan)
-        form.addRow("", scan_row)
-        self.destination = QLineEdit(placeholderText="Select an existing destination folder")
+        self.source_toggle = QPushButton("Change sources…", objectName="toggleSources", checkable=True)
+        self.destination = FolderField(placeholderText="Enter a destination or choose a folder",
+                                       accessibleName="Output folder")
         self.destination.setObjectName("batchDestination")
-        form.addRow("Destination", _row(self.destination,
-                    _button("Browse…", "chooseDestination", self._choose_destination)))
+        self.destination.setToolTip("Missing folders will be created when processing starts.")
+        self.destination.textChanged.connect(lambda text: self.destination.setToolTip(
+            (text + "\n" if text else "") + "Missing folders will be created when processing starts."))
+        self.subfolder = _button("Use Exports", "sourceSubfolder", self._use_subfolder)
+        self.subfolder.setAccessibleName("Use an Exports subfolder in the source folder")
+        row = _row(QLabel("Source"), self.source_text, self.source_toggle, QLabel("Output"), self.destination,
+                   self.subfolder, _button("Browse…", "chooseDestination", self._choose_destination))
+        row.setStretch(1, 1)
+        row.setStretch(4, 1)
+        outer.addLayout(row)
+        self.source_options = QWidget()
+        options = QHBoxLayout(self.source_options)
+        options.setContentsMargins(0, 0, 0, 0)
+        options.addWidget(_button("Choose folder…", "chooseSourceFolder", self._choose_folder))
+        options.addWidget(_button("Choose photos…", "chooseSourceFiles", self._choose_files))
+        self.recursive = QCheckBox("Include subfolders", objectName="batchRecursive")
+        self.scan = _button("Rescan source folder", "scanSources", self._scan)
+        options.addWidget(self.recursive)
+        options.addWidget(self.scan)
+        options.addStretch()
+        outer.addWidget(self.source_options)
+        self.source_toggle.toggled.connect(self.source_options.setVisible)
+        self.source_toggle.toggled.connect(lambda expanded: self.source_toggle.setText(
+            "Hide options" if expanded else "Change sources…"))
+        self.source_toggle.setChecked(True)
         return self.folders
+
+    def _use_subfolder(self):
+        if self._index and not self._index.recursive and len(self._index.roots) == 1:
+            folder = self._index.roots[0].path / "Exports"
+            self.destination.setText(str(folder))
+            self.destination.setFocus()
+            self.destination.setSelection(len(str(folder)) - len(folder.name), len(folder.name))
+
+    def _drop_sources(self, paths):
+        if self._task is None and self._run is None and not self._closing:
+            self._set_sources(paths)
 
     def _build_setup(self):
         setup = QWidget()
@@ -223,8 +308,24 @@ class BatchPanel(QWidget):
         self.source_summary = _label("batchSourceSummary")
         self.check_all = _button("Check all", "checkAllImages", partial(self._check_all, Qt.CheckState.Checked))
         self.uncheck_all = _button("Uncheck all", "uncheckAllImages", partial(self._check_all, Qt.CheckState.Unchecked))
-        selection = _row(self.source_summary, self.check_all, self.uncheck_all)
-        selection.setStretch(0, 1)
+        self.filter = QComboBox(objectName="photoFilter", accessibleName="Filter photos")
+        for label, key in (("All photos", "all"), ("Included", "included"), ("Excluded", "excluded"),
+                           ("Unreadable", "unreadable"), ("Conflicts", "conflicts"), ("Pinned", "pinned"),
+                           ("With notes", "notes")):
+            self.filter.addItem(label, key)
+        self.thumbnail_size = QComboBox(objectName="thumbnailSize", accessibleName="Thumbnail size")
+        self.thumbnail_size.addItems(("Small", "Medium", "Large"))
+        self.thumbnail_size.setCurrentIndex(1)
+        self.thumbnail_size.setToolTip("Thumbnail size")
+        self.pin = _button("Pin", "pinPhoto", lambda: self.images.toggle_pin())
+        self.pin.setToolTip("Pin for comparison (P). Pins are independent of batch inclusion.")
+        self.notes = _button("Review…", "reviewPhoto", lambda: self._review(self.images.currentRow()))
+        self.notes.setToolTip("Review notes for this photo (R)")
+        self.notes_report = _button("Save notes…", "savePhotoReviews", self._export_notes)
+        self.notes_report.setToolTip("Save the pinned list and photographer notes as a local text file")
+        selection = _row(self.filter, self.check_all, self.uncheck_all, self.pin, self.notes)
+        selection.addStretch()
+        selection.addWidget(self.thumbnail_size)
         layout.addLayout(selection)
         self.name_error = QPlainTextEdit(readOnly=True, objectName="sourceNameError")
         self.name_error.setAccessibleName("Duplicate source names")
@@ -232,10 +333,13 @@ class BatchPanel(QWidget):
         self.name_error.hide()
         layout.addWidget(self.name_error)
         self.images = PhotoGrid(self.application.preview_service)
-        self.images.itemChanged.connect(self._invalidate_plan)
+        self.images.itemChanged.connect(self._inclusion_changed)
         self.images.itemSelectionChanged.connect(self._update_controls)
         self.images.itemActivated.connect(self._view_original)
         layout.addWidget(self.images, 1)
+        summary = _row(self.source_summary, self.notes_report)
+        summary.setStretch(0, 1)
+        layout.addLayout(summary)
 
         self.export_toggle = QPushButton(checkable=True, objectName="toggleExportSettings")
         self.export_toggle.setAccessibleName("Expand or collapse batch and export settings")
@@ -293,8 +397,13 @@ class BatchPanel(QWidget):
         self.pipeline_summary = _label("batchPipelineSummary")
         self.space = _label("batchSpace")
         self.setup_message = _label("batchSetupMessage")
-        for label in (self.pipeline_summary, self.space, self.setup_message):
-            layout.addWidget(label)
+        self.setup_message.setMinimumHeight(0)
+        form.addRow(self.pipeline_summary)
+        form.addRow(self.space)
+        self.blocker = _label("batchBlocker")
+        self.blocker.hide()
+        layout.addWidget(self.blocker)
+        layout.addWidget(self.setup_message)
         self._build_monitor()
         return setup
 
@@ -308,14 +417,20 @@ class BatchPanel(QWidget):
         self.pause = _button("Pause", "pauseJob", partial(self._request, "pause"))
         self.cancel = monitor.break_button
         self.job_heading = _label("jobHeading")
+        self.job_heading.setStyleSheet("font-weight: 600; font-size: 15px;")
         self.job_heading.setText("No job selected.")
         self.job_diagnostics = _button("Job diagnostics…", "openJobDiagnostics",
                                        lambda: self.diagnostics_requested.emit(self._job_id))
         self.export_issues = _button("Export warnings and errors…", "exportJobIssues", self._export_issues)
-        heading = _row(self.job_heading, self.job_diagnostics, self.export_issues)
+        details = QPushButton("Details", checkable=True, objectName="showBatchDetails")
+        heading = _row(self.job_heading, details, self.job_diagnostics, self.export_issues)
         heading.setStretch(0, 1)
         layout.addLayout(heading)
         self.job_metadata = _label("jobMetadata")
+        self.job_metadata.hide()
+        details.toggled.connect(self.job_metadata.setVisible)
+        self.job_activity = _label("currentOperation")
+        self.job_activity.hide()
         self.job_counts = _label("jobCounts")
         self.job_timing = _label("jobTiming")
         self.job_timing.setToolTip("Elapsed counts active processing time observed for this job in this window. "
@@ -325,7 +440,7 @@ class BatchPanel(QWidget):
         self.job_progress = QProgressBar()
         self.job_progress.setObjectName("jobProgress")
         self.job_progress.hide()
-        for widget in (self.job_metadata, self.job_progress, self.job_timing, self.job_counts,
+        for widget in (self.job_activity, self.job_counts, self.job_progress, self.job_timing, self.job_metadata,
                        self.worker_warning, self.job_message):
             layout.addWidget(widget)
         self.result_filter = "all"
@@ -337,24 +452,165 @@ class BatchPanel(QWidget):
             self.result_buttons[key] = button
             filters.addWidget(button)
         self.result_buttons["all"].setChecked(True)
-        filters.addStretch()
+        self.causes = QComboBox(objectName="issueGroups", accessibleName="Filter photos by cause")
+        self.causes.setMinimumContentsLength(12)
+        self.causes.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.causes.hide()
+        self.causes.currentIndexChanged.connect(self._select_cause)
+        self._issue_groups = ()
+        filters.addWidget(self.causes, 1)
         self.open_destination = _button("Open destination folder", "openDestination", self._open_destination)
         filters.addWidget(self.open_destination)
         layout.addLayout(filters)
-        self.results = _table("jobImages", ("Source photo", "Result", "Attempts", "Warnings", "Stages"), 0)
+        self.results = _result_table()
+        self.results.cellActivated.connect(self._result_details)
+        self.results.itemSelectionChanged.connect(self._update_result_actions)
+        self.results.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         layout.addWidget(self.results, 1)
+        self.inspect_result = _button("Photo details…", "resultDetails", self._result_details)
+        self.compare_result = _button("Compare export…", "compareExport", self._compare_export)
+        self.retry_failed = _button("Select failed photos for a new batch", "selectFailed", self._reselect_failed)
+        self.retry_failed.setToolTip("Change only the inclusion checkboxes. Save the batch report before closing.")
+        actions = _row(self.inspect_result, self.compare_result)
+        actions.addStretch()
+        actions.addWidget(self.retry_failed)
+        layout.addLayout(actions)
         layout.addLayout(_row(self.refresh, self.pause, self.resume, self.cancel, monitor.close_button))
         for button in monitor.findChildren(QPushButton):
             button.setAutoDefault(False)
 
+    def _update_result_actions(self):
+        image = self._selected_result()
+        self.inspect_result.setEnabled(image is not None)
+        self.compare_result.setEnabled(bool(image and image.status == "completed" and self._status.terminal
+                                            and not self._task and not self._run and not self._closing))
+        self.retry_failed.setVisible(bool(self._status and self._status.terminal and
+                                           any(item.status == "failed" for item in self._status.images)))
+        self.retry_failed.setEnabled(not self._task and not self._run and not self._closing)
+
+    def _selected_result(self):
+        row = self.results.currentRow()
+        if self._status and 0 <= row < len(self._status.images) and not self.results.isRowHidden(row):
+            return self._status.images[row]
+        return None
+
+    @staticmethod
+    def _outcome(image):
+        if image.status == "completed":
+            return "Exported with warnings" if image.warnings else "Exported"
+        return image.status.replace("_", " ").capitalize()
+
+    def _result_details(self, *_):
+        image = self._selected_result()
+        if image:
+            self._inspect_result(image)
+
+    def _inspect_result(self, image):
+        matches = self.images.findItems(image.source.name, Qt.MatchFlag.MatchExactly)
+        icon = next((item.icon() for item in matches if item.data(Qt.ItemDataRole.UserRole) == image.image_id), None)
+        details = [str(image.source), f"Output: {image.output}", f"Status: {self._outcome(image)}",
+                   f"Attempts: {image.attempts} · Warnings: {image.warnings}", image.code or "", image.message or ""]
+        issues = self.application.job_service.current_issues
+        if issues:
+            for group in issues.groups(image.image_id):
+                details.append(f"{group.severity} · {group.code} · {self._stage_title(group.stage_id)}")
+                details.append(group.example)
+        self._inspect_job_detail("Batch photo", "\n".join(filter(None, details)), icon)
+
+    def _compare_export(self):
+        image = self._selected_result()
+        if not image or image.status != "completed" or not self._status.terminal:
+            return
+        job_id = self._job_id
+        def compare():
+            pair = self.application.job_service.verified_export(job_id, image.image_id)
+            return self.application.preview_service.exported_pair(job_id, *pair, uuid4().hex)
+        self.job_message.setText(f"Verifying and opening {image.output.name}…")
+        self._submit("compare", compare)
+
+    def _show_export(self, preview):
+        dialog = QDialog(self.monitor, windowTitle=preview.title, objectName="verifiedExport")
+        layout = QVBoxLayout(dialog)
+        comparison = PictureComparison("Source", "Verified export")
+        comparison.display(preview)
+        layout.addWidget(comparison, 1)
+        layout.addWidget(_button("Back to batch", "backToBatch", dialog.accept),
+                         alignment=Qt.AlignmentFlag.AlignRight)
+        dialog.finished.connect(comparison.clear)
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.resize(970, 680)
+        dialog.open()
+
+    def _reselect_failed(self):
+        if not self._status or not self._status.terminal or self._index is None:
+            return
+        failed = {item.image_id for item in self._status.images if item.status == "failed"}
+        if not failed or not failed.issubset({image.image_id for image in self._index.images}):
+            self.job_message.setText("Cannot match these failures to the current source scan.")
+            return
+        self.filter.setCurrentIndex(0)
+        first = None
+        with QSignalBlocker(self.images):
+            for row, image in enumerate(self._index.images):
+                include = image.image_id in failed
+                self.images.item(row).setCheckState(Qt.CheckState.Checked if include else Qt.CheckState.Unchecked)
+                if include and first is None:
+                    first = row
+        self._select_grid_photo(first)
+        self._inclusion_changed()
+        self._save_choices()
+        count = len(failed)
+        self.job_message.setText(f"Selected {count} failed {'photo' if count == 1 else 'photos'}. "
+                                 "Save the report if needed, then close "
+                                 "this batch and review the selection before starting again.")
+
+    def _stage_title(self, stage_id):
+        if self._status:
+            for number, stage in enumerate(self._status.stages, 1):
+                if stage.id == stage_id:
+                    descriptor = self.application.pipeline_service.registry.descriptor(stage.operation, stage.operation_version)
+                    return f"#{number} {descriptor.title}"
+        return "Batch"
+
+    def _refresh_causes(self):
+        issues = self.application.job_service.current_issues
+        groups = issues.groups() if issues else ()
+        if groups == self._issue_groups:
+            return
+        self._issue_groups = groups
+        old = self.causes.currentIndex()
+        with QSignalBlocker(self.causes):
+            self.causes.clear()
+            self.causes.addItem("All causes")
+            for group in groups:
+                count = len(group.image_ids)
+                title = f"{group.code} · {count} {'photo' if count == 1 else 'photos'} · {self._stage_title(group.stage_id)}"
+                self.causes.addItem(title)
+                self.causes.setItemData(self.causes.count() - 1, title + "\n" + group.example, Qt.ItemDataRole.ToolTipRole)
+            self.causes.setCurrentIndex(old if 0 < old <= len(groups) else 0)
+        self.causes.setVisible(bool(groups))
+        if self.result_filter == "cause" and self._status and self.results.rowCount() == len(self._status.images):
+            self._select_cause()
+        if issues and issues.truncated:
+            self.worker_warning.setText("Cause list limited. Export the report to see all events.")
+
+    def _select_cause(self):
+        self._filter_results("cause" if self.causes.currentIndex() > 0 else "all")
+
     def _filter_results(self, value):
         self.result_filter = value
+        if value != "cause":
+            with QSignalBlocker(self.causes):
+                self.causes.setCurrentIndex(0)
         for key, button in self.result_buttons.items():
             button.setChecked(key == value)
         if self._status:
             for row, image in enumerate(self._status.images):
                 hidden = (value == "failed" and image.status != "failed") or (value == "warnings" and not image.warnings)
+                if value == "cause" and self.causes.currentIndex() > 0:
+                    hidden = image.image_id not in self._issue_groups[self.causes.currentIndex() - 1].image_ids
                 self.results.setRowHidden(row, hidden)
+        self._update_result_actions()
 
     def _open_destination(self):
         destination = self._status.destination
@@ -397,6 +653,10 @@ class BatchPanel(QWidget):
                 return True
         return False
 
+    @property
+    def unfinished(self):
+        return bool(self._job_id and (self._status is None or not self._status.terminal))
+
     def _monitor_closed(self):
         if self.application.job_service.current_issues is not None and self._task is None:
             self._discard()
@@ -421,6 +681,7 @@ class BatchPanel(QWidget):
 
     def _show_sources(self):
         self.source_text.setText("; ".join(map(str, self._sources)))
+        self.source_text.end(False)
         self.source_text.setToolTip("\n".join(map(str, self._sources)))
 
     def _set_sources(self, paths):
@@ -453,6 +714,9 @@ class BatchPanel(QWidget):
 
     def _invalidate_index(self):
         self._index = None
+        self._selection = None
+        with QSignalBlocker(self.filter):
+            self.filter.setCurrentIndex(0)
         self.name_error.hide()
         self.images.set_index(None)
         self._invalidate_plan()
@@ -464,6 +728,7 @@ class BatchPanel(QWidget):
                      and self.destination.text().strip() and self._selected_ids())
         self._space_check_after = monotonic() + 0.3 if can_check else None
         self.setup_message.clear()
+        self._path_warning = ""
         self._show_estimate()
         if can_check:
             self.space.setText(f"{self.space.text()}\nChecking paths and disk space…")
@@ -475,23 +740,93 @@ class BatchPanel(QWidget):
         return tuple(image.image_id for row, image in enumerate(self._index.images)
                      if self.images.item(row).checkState() == Qt.CheckState.Checked)
 
+    def _choices_changed(self):
+        if self._selection and not self._closing:
+            self._choices_timer.start()
+
+    def _save_choices(self):
+        self._choices_timer.stop()
+        if not self._selection:
+            return
+        saved = self._selection.capture(self.images.choices(), self.images.currentRow(),
+                                        self.images.verticalScrollBar().value())
+        try:
+            self.application.state.update(curation={self._selection.scope: saved})
+        except (OSError, RetouchingError) as exc:
+            self._choice_error(exc, "save")
+        else:
+            self.choices_warning = ""
+
+    def _choice_error(self, exc, action):
+        self.choices_warning = f"Could not {action} photo choices. Check the selection. {exc}"
+        self.application.diagnostics.emit("PHOTO_CHOICES_FAILED", self.choices_warning, component="desktop",
+            action=action, level="WARNING", exc_info=True, state_path=self.application.state.path)
+
+    def _resize_tiles(self, size):
+        self.images.set_thumbnail_size(size)
+        try:
+            self.application.state.update(thumbnail_size=size)
+        except (OSError, RetouchingError) as exc:
+            self._choice_error(exc, "save")
+
+    def _filter_images(self):
+        self.images.filter_rows(self.filter.currentData())
+        showing_all = self.filter.currentData() == "all"
+        self.check_all.setText("Check all" if showing_all else "Check shown")
+        self.uncheck_all.setText("Uncheck all" if showing_all else "Uncheck shown")
+        self._update_controls()
+
+    def _inclusion_changed(self):
+        if self.filter.currentData() in ("included", "excluded"):
+            self.images.filter_rows(self.filter.currentData())
+        self._choices_changed()
+        self._invalidate_plan()
+
+    def _marks_changed(self):
+        self._choices_changed()
+        self._filter_images()
+
     def _check_all(self, state):
         with QSignalBlocker(self.images):
-            for row in range(self.images.count()):
+            for row in self.images._visible:
                 self.images.item(row).setCheckState(state)
-        self._invalidate_plan()
+        self._inclusion_changed()
+
+    def _review(self, row, comparison="", parent=None):
+        if self._index is None or row < 0:
+            return
+        image = self._index.images[row]
+        old = self.images.choice(row).review
+        dialog = PhotoReview(parent or self, image.path.name, old, comparison or old.comparison or "Source photo")
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.images.set_review(row, dialog.value())
+            self._save_choices()
+        dialog.deleteLater()
+
+    def _export_notes(self):
+        name, _ = QFileDialog.getSaveFileName(self, "Save photographer notes", "Auto ReTouch review.txt",
+            "Text files (*.txt)", options=QFileDialog.Option.DontConfirmOverwrite)
+        if not name:
+            return
+        path = Path(name)
+        if path.suffix.lower() != ".txt":
+            path = Path(f"{path}.txt")
+        try:
+            with path.open("x", encoding="utf-8-sig") as stream:
+                stream.write(review_report(self._index, self.images.choices()))
+        except OSError as exc:
+            self.application.diagnostics.emit("PHOTO_REVIEW_SAVE_FAILED", "Could not write photographer notes.",
+                component="desktop", level="ERROR", exc_info=True, report_path=path)
+            self.setup_message.setText(f"Could not save notes. Choose a new file in a writable folder. {exc}")
+        else:
+            self.setup_message.setText(f"Saved photographer notes to {path}")
 
     def _scan(self):
         if self._task is not None or self._run is not None:
             return
-        if self._index is not None:
-            self._scan_selection = None
-            if self._sources == self._indexed_sources:
-                states = {image.path: self.images.item(i).checkState() for i, image in enumerate(self._index.images)}
-                current = self._current_image()
-                self._scan_selection = states, current.path if current else None, self.images.verticalScrollBar().value()
-        if self._sources != self._indexed_sources:
-            self._scan_selection = None
+        self._rescan = self._index is not None and self._sources == self._indexed_sources
+        if self._choices_timer.isActive():
+            self._save_choices()
         self._invalidate_index()
         if not self._sources:
             return
@@ -501,21 +836,21 @@ class BatchPanel(QWidget):
     def _show_index(self, index):
         self._index = index
         self._indexed_sources = self._sources
-        self.images.set_index(index)
+        self._selection = PhotoSelection(self._sources, index)
+        try:
+            restored = self.application.state.photo_choices(self._selection)
+        except (OSError, RetouchingError) as exc:
+            self._choice_error(exc, "restore")
+            restored = self._selection.restore()
+        self.source_toggle.setChecked(not index.images)
+        self.images.set_index(index, restored)
+        self._choices_changed()
+        self.check_all.setText("Check all")
+        self.uncheck_all.setText("Uncheck all")
         changes = ""
-        if self._scan_selection is not None:
-            states, current, scroll = self._scan_selection
-            paths = {image.path for image in index.images}
-            with QSignalBlocker(self.images):
-                for row, image in enumerate(index.images):
-                    if image.path in states:
-                        self.images.item(row).setCheckState(states[image.path])
-                    if image.path == current:
-                        self.images.setCurrentRow(row)
-                self.images.doItemsLayout()
-                self.images.verticalScrollBar().setValue(scroll)
-            changes = f"Rescan complete · {len(paths - states.keys())} added · {len(states.keys() - paths)} removed"
-        self._scan_selection = None
+        if restored.summary:
+            title = "Rescan complete" if self._rescan else "Photo choices restored"
+            changes = f"{title} · {restored.summary}"
         self.name_error.setPlainText(index.name_error)
         self.name_error.setVisible(bool(index.name_conflicts))
         self._invalidate_plan()
@@ -528,6 +863,10 @@ class BatchPanel(QWidget):
 
     def _restore_preferences(self):
         try:
+            size = self.application.state.read().get("thumbnail_size", 1)
+            if type(size) is int and 0 <= size < self.thumbnail_size.count():
+                self.thumbnail_size.setCurrentIndex(size)
+                self.images.set_thumbnail_size(size)
             recursive, destination, mode, fmt, settings = self.application.state.batch_preferences()
         except (OSError, RetouchingError) as exc:
             self.preferences_warning = f"Could not restore batch settings: {exc}"
@@ -609,7 +948,8 @@ class BatchPanel(QWidget):
                 if revision == self._plan_revision:
                     self._show_estimate()
                     code = getattr(exc, "code", "DESKTOP_BATCH_COMMAND_FAILED")
-                    self.space.setText(f"{self.space.text()}\n{code}: {exc}")
+                    self._path_warning = f"{code}: {exc}"
+                    self.space.setText(f"{self.space.text()}\n{self._path_warning}")
             else:
                 if revision == self._plan_revision:
                     self._show_plan(plan)
@@ -636,12 +976,15 @@ class BatchPanel(QWidget):
 
     def _show_plan(self, plan):
         self._plan = plan
+        self._path_warning = ""
         lines = [self._estimate_text(plan.budget)]
         for volume in plan.volumes:
             folders = ", ".join(map(str, volume.paths))
             lines.append(f"{_size(volume.required_bytes)} required · {_size(volume.available_bytes)} free on {folders}")
         if not plan.ready:
-            lines.append("The full selection exceeds available space. Start processing checks space again after any existing files are skipped.")
+            self._path_warning = ("The full selection exceeds available space. Start processing checks space "
+                                  "again after any existing files are skipped.")
+            lines.append(self._path_warning)
         self.space.setText("\n".join(lines))
 
     def refresh_pipeline(self):
@@ -670,18 +1013,13 @@ class BatchPanel(QWidget):
         if self.monitor.isVisible() and self._status and self._status.job_id == event.job_id:
             for image in self._status.images:
                 if image.image_id == event.image_id:
-                    matches = self.images.findItems(image.source.name, Qt.MatchFlag.MatchExactly)
-                    icon = next((item.icon() for item in matches if item.data(Qt.ItemDataRole.UserRole) == image.image_id), None)
-                    details = [str(image.source), f"Output: {image.output}", f"Status: {image.status}",
-                               f"Warnings: {image.warnings}", image.message or ""]
-                    self._inspect_job_detail("Batch photo", "\n".join(details), icon)
+                    self._inspect_result(image)
                     return True
             return False
         if self._index is not None and not self.monitor.isVisible():
             for row, image in enumerate(self._index.images):
                 if image.image_id == event.image_id:
-                    self.images.setCurrentRow(row)
-                    self.images.scrollToItem(self.images.item(row))
+                    self._select_grid_photo(row)
                     self.setup_scroll.ensureWidgetVisible(self.images)
                     return True
         if self._status is not None and self._status.job_id == event.job_id:
@@ -698,6 +1036,43 @@ class BatchPanel(QWidget):
         if self._preview_available and self._picture_window is None:
             self._request_picture(self._index, self._current_image().image_id, process=False)
 
+    def _choose_scope(self, selected, through):
+        editor = self.application.pipeline_service
+        stage_id = selected.stage.id
+        pipeline = editor.guidance(stage_id)
+        guide = pipeline if through else editor.guidance(stage_id, standalone=True)
+        if not guide.needs:
+            return through
+        dialog = QMessageBox(self._picture_window or self)
+        dialog.setWindowTitle("Analysis needed")
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(f"{selected.title} needs {guide.needs.lower()}.")
+        if not pipeline.needs:
+            dialog.setInformativeText("A standalone preview has only the original photo. " + guide.fix)
+            action = dialog.addButton("Preview in pipeline", QMessageBox.ButtonRole.AcceptRole)
+        else:
+            dialog.setInformativeText(pipeline.fix)
+            label = "Show operation" if pipeline.producer else "Find operation…"
+            action = dialog.addButton(label, QMessageBox.ButtonRole.ActionRole)
+            action.setEnabled(bool(pipeline.producer or pipeline.suggestion))
+        cancel = dialog.addButton(QMessageBox.StandardButton.Cancel)
+        dialog.setDefaultButton(cancel)
+        dialog.exec()
+        if dialog.clickedButton() is action:
+            if not pipeline.needs:
+                return True
+            if self._picture_window:
+                self._picture_window.close()
+            self.pipeline.show_producer(pipeline)
+        return None
+
+    def _stage_binding(self, image):
+        dialog = self._stage_preview
+        if self._stage_comparison:
+            self._stage_comparison.clear()
+        self._stage_comparison = self.application.preview_service.stage_comparison(
+            self._index, image.image_id, dialog.stage.id, through_stage=dialog.through_stage)
+
     def preview_stage(self, stage_id, through_stage):
         if not self._preview_available:
             return
@@ -705,23 +1080,47 @@ class BatchPanel(QWidget):
         selected = next((item for item in editor.status.stages if item.stage.id == stage_id), None)
         if selected is None or selected.issues:
             return
+        through_stage = self._choose_scope(selected, through_stage)
+        if through_stage is None:
+            return
         stage, image = selected.stage, self._current_image()
         descriptor = editor.registry.descriptor(stage.operation, stage.operation_version)
-        comparison = self.application.preview_service.stage_comparison(self._index, image.image_id, stage_id,
-                                                                       through_stage=through_stage)
+        self._stage_row = self.images.currentRow()
 
         def submit(parameters, approvals, mode):
-            return self._executor.submit(comparison.render, uuid4().hex, parameters, resize_approvals=approvals,
-                                         mode=mode)
+            return self._executor.submit(self._stage_comparison.render, uuid4().hex, parameters,
+                                         resize_approvals=approvals, mode=mode)
+
+        def guide(parameters):
+            draft = replace(stage, parameters=tuple(parameters.items()))
+            return editor.guidance(stage_id, standalone=not dialog.through_stage, stage=draft)
+
+        def neutral(x, y):
+            return self._stage_comparison.neutral_settings(x, y)
 
         if self._picture_window is not None:
+            window = self._picture_window
+            self._return_photo = self._picture_row, window.processed, window.comparison.view_state()
             self._picture_window.close()
+        # The guide is attached after construction so it always uses the current scope.
         self._stage_preview = dialog = StagePreviewWindow(
             self.window(), stage, descriptor, image.path.name, through_stage=through_stage, submit=submit,
-            neutral_settings=comparison.neutral_settings if descriptor.neutral_picker else None,
-            save=partial(editor.set_parameters, stage_id, image_id=image.image_id))
+            neutral_settings=neutral if descriptor.neutral_picker else None,
+            save=partial(editor.set_parameters, stage_id), photo_id=image.image_id)
+        dialog._guide = guide
+        dialog.target.show()
+        self._stage_binding(image)
         WindowSize(dialog, "stage_preview", self.application)
-        dialog.finished.connect(comparison.clear)
+        if self._return_photo:
+            dialog.comparison.restore_view(self._return_photo[2])
+        dialog.photos.sample.setCurrentIndex(int(self._stage_row in self.images.pinned))
+        dialog.photos.sample.currentIndexChanged.connect(self._select_sample)
+        dialog.photos.position.menu().aboutToShow.connect(self._fill_sample_menu)
+        dialog.navigate.connect(self._navigate_stage)
+        dialog.rendered.connect(self._show_stage_position)
+        dialog.scope_requested.connect(self._use_pipeline_scope)
+        self._bind_photo_actions(dialog)
+        self._show_stage_position()
         dialog.finished.connect(self._finish_stage_preview)
         dialog.finished.connect(dialog.deleteLater)
         self.pipeline_locked.emit(True)
@@ -729,10 +1128,120 @@ class BatchPanel(QWidget):
         dialog.open()
         dialog.start_preview()
 
+    def _bind_photo_actions(self, window):
+        def row():
+            return (self._stage_row if window is self._stage_preview
+                    else self._picture_grid_rows[self._picture_row])
+
+        def marked():
+            window.photos.set_choice(self.images.choice(row()))
+            if window is self._stage_preview:
+                if row() not in self.images.pinned:
+                    window.photos.sample.setCurrentIndex(0)
+                self._show_stage_position()
+
+        def annotate():
+            definition = self.application.pipeline_service.status.definition
+            settings = definition.to_json()
+            label = definition.name if getattr(window, "processed", False) else "Source photo"
+            if window is self._stage_preview:
+                number = next(i for i, stage in enumerate(definition.stages) if stage.id == window.stage.id)
+                label = f"{window.descriptor.title} · {'In pipeline' if window.through_stage else 'Standalone'}"
+                settings = [settings["stages"][:number] if window.through_stage else [],
+                            window.stage.id, window._rendered_parameters]
+            self._review(row(), comparison_label(label, settings), window)
+            marked()
+
+        window.photos.included.clicked.connect(lambda: self.images.toggle_check(row()))
+        window.photos.included.clicked.connect(marked)
+        window.photos.pin.clicked.connect(lambda: self.images.toggle_pin(row()))
+        window.photos.pin.clicked.connect(marked)
+        window.photos.notes.clicked.connect(annotate)
+        window.photos.set_choice(self.images.choice(row()))
+
+    def _stage_rows(self):
+        pinned = self._stage_preview.photos.sample.currentIndex() == 1
+        return [row for row, img in enumerate(self._index.images)
+                if img.header and (not pinned or row in self.images.pinned)]
+
+    def _show_stage_position(self):
+        dialog = self._stage_preview
+        rows = self._stage_rows()
+        if self._stage_row not in rows:
+            return
+        pos = rows.index(self._stage_row)
+        dialog.photos.sample.model().item(1).setEnabled(bool(self.images.pinned))
+        dialog.photos.previous.setEnabled(pos > 0)
+        dialog.photos.next.setEnabled(pos + 1 < len(rows))
+        dialog.photos.position.setText(f"{pos + 1} of {len(rows)}")
+        dialog.photos.set_choice(self.images.choice(self._stage_row))
+
+    def _select_sample(self):
+        rows = self._stage_rows()
+        if rows and self._stage_row not in rows:
+            self._select_stage_photo(rows[0])
+        else:
+            self._show_stage_position()
+
+    def _fill_sample_menu(self):
+        dialog = self._stage_preview
+        menu = dialog.photos.position.menu()
+        menu.clear()
+        for row in self._stage_rows():
+            image = self._index.images[row]
+            mark = dialog.sample_status(image.image_id)
+            name = image.path.name.replace("&", "&&")
+            action = menu.addAction(f"{name}    ·    {mark}")
+            action.setCheckable(True)
+            action.setChecked(row == self._stage_row)
+            action.triggered.connect(lambda _, target=row: self._select_stage_photo(target))
+
+    def _use_pipeline_scope(self):
+        dialog = self._stage_preview
+        dialog.through_stage = True
+        dialog.comparison.source_label.setText("Before this stage")
+        dialog._visited.clear()
+        self._select_stage_photo(self._stage_row)
+
+    def _navigate_stage(self, offset):
+        rows = self._stage_rows()
+        pos = rows.index(self._stage_row) + offset
+        if self._stage_preview._future is None and 0 <= pos < len(rows):
+            self._select_stage_photo(rows[pos])
+
+    def _select_stage_photo(self, row):
+        image = self._index.images[row]
+        self._stage_row = row
+        self._select_grid_photo(row)
+        self._stage_binding(image)
+        self._show_stage_position()
+        self._stage_preview.change_photo(image)
+
+    def _select_grid_photo(self, row):
+        if self.images.item(row).isHidden():
+            self.filter.setCurrentIndex(0)
+        self.images.setCurrentRow(row)
+        self.images.scrollToItem(self.images.item(row))
+
     def _finish_stage_preview(self):
-        self._stage_preview = None
+        self._stage_comparison.clear()
+        self._stage_comparison = self._stage_preview = None
         self.pipeline_locked.emit(False)
         self._update_controls()
+        if self._return_photo:
+            position, process, state = self._return_photo
+            self._return_photo = None
+            if not self._closing:
+                QTimer.singleShot(0, self, lambda: self._return_to_picture(position, process, state))
+
+    def _return_to_picture(self, position, process, state):
+        if self._closing or self._task is not None or not self._index:
+            return
+        rows = [row for row, img in enumerate(self._index.images) if img.header]
+        if position < len(rows):
+            self._select_grid_photo(rows[position])
+            self._return_view = process, state
+            self._view_original()
 
     def _navigate_picture(self, offset):
         target = self._picture_row + offset
@@ -743,7 +1252,7 @@ class BatchPanel(QWidget):
 
     def _edit_preview_stage(self, stage_id):
         if self._task is None and self._picture_index is self._index:
-            self.images.setCurrentRow(self._picture_grid_rows[self._picture_row])
+            self._select_grid_photo(self._picture_grid_rows[self._picture_row])
             self.preview_stage(stage_id, True)
 
     def _request_picture(self, index, image_id, *, process, resize_approvals=()):
@@ -796,7 +1305,8 @@ class BatchPanel(QWidget):
             self._picture_window.display(preview)
             self._picture_window.feedback.clear()
             if self._navigating and index is self._index:
-                self.images.setCurrentRow(self._picture_grid_rows[self._picture_row])
+                self._select_grid_photo(self._picture_grid_rows[self._picture_row])
+            self._picture_window.photos.set_choice(self.images.choice(self._picture_grid_rows[self._picture_row]))
             return
         self._picture_window = window = PictureWindow(self.window(), preview)
         WindowSize(window, "photo_preview", self.application)
@@ -804,11 +1314,19 @@ class BatchPanel(QWidget):
         window.previous.clicked.connect(lambda: self._navigate_picture(-1))
         window.next.clicked.connect(lambda: self._navigate_picture(1))
         window.edit_stage.connect(self._edit_preview_stage)
+        window.set_operations(self.application.pipeline_service.status.stages)
+        self._bind_photo_actions(window)
         if not self.application.pipeline_service.status.executable:
             window.feedback.setText("Resolve blocked operations in the pipeline to preview its result.")
         window.finished.connect(self._finish_picture)
         window.finished.connect(window.deleteLater)
         window.open()
+        if self._return_view:
+            process, state = self._return_view
+            self._return_view = None
+            window.comparison.restore_view(state)
+            if process and self.application.pipeline_service.status.executable:
+                self._request_picture(index, image_id, process=True)
 
     def _finish_picture(self):
         self._picture_window = None
@@ -829,6 +1347,9 @@ class BatchPanel(QWidget):
 
         self.pipeline_locked.emit(True)
         self._status = self._job_id = None
+        self._issue_groups = ()
+        self.causes.hide()
+        self.job_activity.hide()
         self._filter_results("all")
         self.result_buttons["failed"].setText("Failed")
         self.result_buttons["warnings"].setText("With warnings")
@@ -890,6 +1411,7 @@ class BatchPanel(QWidget):
         if self._job_id != status.job_id:
             self._elapsed = None
         self._status, self._job_id = status, status.job_id
+        self._refresh_causes()
         settings = status.settings
         skipped = ", ".join(f"{stage.stage_id} ({stage.reason})" for stage in status.skipped_stages)
         encoding = settings.description()
@@ -908,7 +1430,10 @@ class BatchPanel(QWidget):
         warning_count = sum(image.warnings > 0 for image in images)
         skipped_images = sum(image.status == "skipped" for image in images)
         waiting = len(images) - completed - failed - canceled - skipped_images
-        self.job_counts.setText(f"{completed} exported · {skipped_images} skipped · {canceled} canceled · {waiting} unfinished")
+        exported_warnings = sum(image.status == "completed" and image.warnings > 0 for image in images)
+        extra = f" ({exported_warnings} with warnings)" if exported_warnings else ""
+        self.job_counts.setText(f"{completed} exported{extra} · {failed} failed · {skipped_images} skipped · "
+                                f"{canceled} canceled · {waiting} unfinished")
         self.result_buttons["failed"].setText(f"Failed ({failed})")
         self.result_buttons["warnings"].setText(f"With warnings ({warning_count})")
         units = len(status.stage_ids) + 1 if status.mode == "staged" else 1
@@ -927,8 +1452,33 @@ class BatchPanel(QWidget):
         self.job_progress.setRange(0, total)
         self.job_progress.setValue(done)
         label = "Work units accounted for" if status.mode == "staged" else "Photos accounted for"
-        self.job_progress.setFormat(f"{label}  %v / %m")
+        self.job_metadata.setText(f"{details}\nJob {status.job_id} · {label} {done} / {total}")
+        self.job_progress.setFormat("Overall   %p%")
         self.job_progress.show()
+        self._show_activity(status)
+
+    def _show_activity(self, status):
+        pending = [item for item in status.images if item.status in ("queued", "running", "prepared")]
+        self.job_activity.setVisible(bool(pending))
+        if not pending:
+            return
+        issues = self.application.job_service.current_issues
+        activity = issues.activity if issues and status.status == "running" else None
+        code, image_id, stage_id = activity or ("", None, None)
+        image = next((item for item in pending if item.image_id == image_id), None)
+        if status.mode == "staged":
+            pos = min(item.completed_stages or 0 for item in pending)
+            name = self._stage_title(status.stage_ids[pos]) if pos < len(status.stage_ids) else "Export and verify"
+            total = sum(item.status not in ("skipped", "failed", "canceled") for item in status.images)
+            remaining = sum((item.completed_stages or 0) <= pos for item in pending)
+            text = f"Pass {pos + 1} of {len(status.stage_ids) + 1} · {name} · {total - remaining} / {total} photos"
+        else:
+            name = {"JOB_EXPORT_STARTED": "Export and verify", "JOB_SOURCE_LOADING": "Load photo"}.get(
+                code, self._stage_title(stage_id) if stage_id else "Process photo")
+            text = f"{name} · {len(status.images) - len(pending)} / {len(status.images)} photos accounted for"
+        if image:
+            text += f" · {image.source.name}"
+        self.job_activity.setText(text)
 
     def _stop_timing(self):
         self._elapsed = (self._elapsed or 0) + (monotonic() - self._started_at)
@@ -952,20 +1502,25 @@ class BatchPanel(QWidget):
 
     def _show_results(self, images, previous, status):
         previous_images = previous.images if previous and previous.job_id == status.job_id else ()
-        self.results.setRowCount(len(images))
-        self.results.setColumnHidden(4, status.mode != "staged")
+        if self.results.rowCount() != len(images):
+            self.results.setRowCount(len(images))
+            self.results.setColumnHidden(4, status.mode != "staged")
         for row, image in enumerate(images):
             if row < len(previous_images) and image == previous_images[row]:
                 continue
-            outcome = image.code or image.status.replace("_", " ").capitalize()
+            outcome = self._outcome(image)
             stages = "" if image.completed_stages is None else f"{image.completed_stages}/{len(status.stage_ids)}"
-            for column, value in enumerate((str(image.source), outcome, str(image.attempts), str(image.warnings), stages)):
-                item = QTableWidgetItem(value)
+            for column, value in enumerate((image.source.name, outcome, str(image.attempts), str(image.warnings), stages)):
+                item = self.results.item(row, column)
+                if item is None:
+                    item = QTableWidgetItem(value)
+                    self.results.setItem(row, column, item)
+                elif item.text() != value:
+                    item.setText(value)
                 if column == 0:
                     item.setToolTip(f"{image.source}\nExport: {image.output}")
-                elif column == 1 and image.message:
-                    item.setToolTip(image.message)
-                self.results.setItem(row, column, item)
+                elif column == 1:
+                    item.setToolTip(image.message or "")
 
     def _submit(self, action, command):
         self._task = (action, self._executor.submit(command))
@@ -1036,6 +1591,9 @@ class BatchPanel(QWidget):
             if action != "poll":
                 feedback.clear()
             match action:
+                case "compare":
+                    if not self._closing:
+                        self._show_export(result)
                 case "scan":
                     self._show_index(result)
                 case "original" | "preview":
@@ -1114,12 +1672,31 @@ class BatchPanel(QWidget):
                                      and (self._task is None or self._task[0] == "poll"))
         selected = len(self._selected_ids())
         self.folders.setEnabled(idle)
+        roots = self._index.roots if self._index else ()
+        self.subfolder.setEnabled(len(roots) == 1 and not self.recursive.isChecked())
+        hint = ("Choose a destination outside the source when including subfolders." if self.recursive.isChecked()
+                else "Select a single source folder or photos from the same directory." if len(roots) != 1
+                else f"Set the output to {roots[0].path / 'Exports'}. Edit the name before starting if needed.")
+        self.subfolder.setToolTip(hint)
         self.export_toggle.setEnabled(idle)
         self.export.setEnabled(idle)
         choosing_preview = self._task is not None and self._task[0] in ("original", "preview")
         self.images.setEnabled(idle or (not self._closing and choosing_preview))
-        self.check_all.setEnabled(self.images.isEnabled() and selected < self.images.count())
-        self.uncheck_all.setEnabled(self.images.isEnabled() and selected > 0)
+        shown = self.images._visible
+        count = (selected if self.filter.currentData() == "all" else
+                 sum(self.images.item(row).checkState() == Qt.CheckState.Checked for row in shown))
+        self.check_all.setEnabled(idle and count < len(shown))
+        self.uncheck_all.setEnabled(idle and count > 0)
+        self.filter.setEnabled(idle)
+        self.thumbnail_size.setEnabled(idle)
+        row = self.images.currentRow()
+        self.pin.setText("Unpin" if row in self.images.pinned else "Pin")
+        self.pin.setEnabled(idle and row >= 0 and row not in self.images.unreadable)
+        self.notes.setEnabled(idle and row >= 0)
+        self.notes_report.setVisible(bool(self.images.pinned or self.images.reviews))
+        self.notes_report.setEnabled(idle)
+        self.blocker.setText(self._path_warning)
+        self.blocker.setVisible(bool(self._path_warning) and not self.export_toggle.isChecked())
         self.scan.setEnabled(idle and bool(self._sources))
         executable = self.application.pipeline_service.status.executable
         self.start.setEnabled(idle and self._plan is not None and executable)
@@ -1138,13 +1715,18 @@ class BatchPanel(QWidget):
             readiness = "Checking batch…" if self._space_check_after or self._space_check else "Review batch setup"
         else:
             readiness = "Ready" if self._plan.ready else "Review available disk space"
-        intent = " · Export only · 0 enabled stages" if export_only else ""
+        if self._plan and self._plan.destination != self._plan.destination_parent:
+            readiness += " · Output folder will be created on Start"
+        enabled_count = sum(stage.stage.enabled for stage in self.application.pipeline_service.status.stages)
+        intent = " · Export only · 0 enabled stages" if export_only else f" · {enabled_count} enabled"
         self.readiness.setText(f"{selected} included · {readiness}{intent}")
         image = self._current_image()
         can_view = idle and image is not None and image.header is not None
         if self._picture_window is not None:
             window = self._picture_window
             window.run_pipeline.setEnabled(idle and executable)
+            window.operations.setEnabled(idle)
+            window.photos.setEnabled(idle)
             navigable = idle and (executable or not window.processed)
             window.previous.setEnabled(navigable and self._picture_row > 0)
             window.next.setEnabled(navigable and self._picture_row + 1 < len(self._viewable))
@@ -1157,7 +1739,15 @@ class BatchPanel(QWidget):
         else:
             total = len(self._index.images)
             unreadable = sum(image.issue is not None for image in self._index.images)
-            self.source_summary.setText(f"{total} photos found · {selected} included · {total - selected} excluded · {unreadable} unreadable")
+            details = [f"{total} {'photo' if total == 1 else 'photos'} found", f"{selected} included",
+                       f"{total - selected} excluded"]
+            if unreadable:
+                details.append(f"{unreadable} unreadable")
+            if self.images.pinned:
+                details.append(f"{len(self.images.pinned)} pinned")
+            if self.filter.currentData() != "all":
+                details.insert(0, f"{len(shown)} shown")
+            self.source_summary.setText(" · ".join(details))
 
         creating = self._task is not None and self._task[0] in ("create", "discard")
         self.export_issues.setEnabled(self.application.job_service.current_issues is not None and not creating
@@ -1173,7 +1763,8 @@ class BatchPanel(QWidget):
         paused = idle and self._status is not None and self._status.status == "paused"
         self.cancel.setEnabled(paused or self.pause.isEnabled())
         self.monitor.close_button.setEnabled(idle and self._report is None)
-        self.monitor.close_button.setText("Discard batch" if self._status and not self._status.terminal else "Close")
+        self._update_result_actions()
+        self.monitor.close_button.setText("Discard batch" if self.unfinished else "Close")
         if self._job_id is None:
             return
         if running:
@@ -1184,7 +1775,8 @@ class BatchPanel(QWidget):
             state = "Completed with warnings"
         else:
             state = self._status.status.replace("_", " ").capitalize() if self._status else "Batch"
-        self.job_heading.setText(f"{state}  ·  {self._job_id}")
+        self.job_heading.setText(state)
+        self.job_heading.setToolTip(self._job_id)
 
     @property
     def closing(self):
@@ -1195,6 +1787,8 @@ class BatchPanel(QWidget):
         if self._stage_preview is not None and not self._stage_preview.close():
             return False
         self._closing = True
+        if self._choices_timer.isActive():
+            self._save_choices()
         self._save_preferences()
         thumbnails_stopped = self.images.shutdown()
         if self._run is not None:

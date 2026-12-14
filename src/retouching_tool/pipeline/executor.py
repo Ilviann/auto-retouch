@@ -120,6 +120,8 @@ class StageSession:
             return state
         started = perf_counter()
         try:
+            if runtime.job_id:
+                runtime.emit("STAGE_IMAGE_STARTED", "Processing photo with the selected operation")
             if self.operation is None:
                 raise RetouchingError("STAGE_NOT_PREPARED", "Prepare stage resources before processing")
             desc = self.descriptor

@@ -157,7 +157,21 @@ class BatchTests(unittest.TestCase):
                     index, self.output, mode="sequential", selected_ids=selection))
         self.failure("DESTINATION_INVALID", lambda: self.batch.preflight(index, None, mode="sequential"))
         self.failure("DESTINATION_INVALID", lambda: self.batch.preflight(
-            index, self.root / "missing", mode="sequential"))
+            index, self.source / "valid.jpg", mode="sequential"))
+
+    def test_future_destination_is_budgeted_without_creation(self):
+        self.jpeg("valid.jpg")
+        dest = self.source / "Exports" / "new"
+        index = self.batch.index((self.source,))
+        for check in (False, True):
+            plan = self.batch.preflight(index, dest, mode="sequential", check_outputs=check)
+            self.assertTrue(plan.ready)
+            self.assertEqual(plan.destination_parent, self.source)
+            self.assertFalse(dest.parent.exists())
+        recursive = self.batch.index((self.source,), recursive=True)
+        self.failure("DESTINATION_INSIDE_SOURCE", lambda: self.batch.preflight(
+            recursive, dest, mode="sequential"))
+        self.assertFalse(dest.parent.exists())
 
     def test_source_and_destination_relationships_use_directory_boundaries(self):
         image = self.jpeg("valid.jpg")

@@ -14,7 +14,9 @@ from .onnx_session import open_session
 MODEL = ModelManifest(
     "opencv-yunet-2023mar", "2023mar-fp32",
     (ModelFile("face_detection_yunet_2023mar.onnx",
-               "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),),
+               "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+               "https://huggingface.co/opencv/face_detection_yunet/resolve/"
+               "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx", 232_589),),
     ("cpu", "directml", "cuda"),
     "https://huggingface.co/opencv/face_detection_yunet/blob/main/face_detection_yunet_2023mar.onnx",
     "MIT for all directory files, including the checkpoint: https://huggingface.co/opencv/face_detection_yunet#license",
@@ -24,6 +26,7 @@ DESCRIPTOR = OperationDescriptor(
     parameters=(Parameter("threshold", "Minimum confidence", .80, .1, 1),
                 IntegerParameter("expand_pixels", "Expand each side (px)", 0, 0, 65535), *SCALING_PARAMETERS),
     provides=(FACE_REGIONS,), model_refs=(MODEL.ref,), backends=MODEL.backends,
+    description="Find face rectangles for targeted retouching and facial feature protection.",
 )
 SIZE = 640
 STRIDES = (8, 16, 32)

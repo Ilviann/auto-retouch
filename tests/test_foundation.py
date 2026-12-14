@@ -223,6 +223,22 @@ class FoundationTests(unittest.TestCase):
         self.assertLessEqual(sum(p.stat().st_size for p in owned.glob("*.jsonl*")), 2_000_000)
         self.assertTrue(list(owned.glob("*.jsonl.1")) or log._part > 1)
 
+    def test_retention_in_a_burst_tracks_size_and_rechecks_other_writers(self):
+        with (patch.object(self.log, "_retain", wraps=self.log._retain) as inspect,
+              patch("retouching_tool.diagnostics.service.time.monotonic", return_value=10) as clock):
+            for index in range(100):
+                self.log.emit("PROGRESS", "Processing фото", number=index)
+            self.assertEqual(inspect.call_count, 1)
+            self.assertEqual(len(read_json_lines(self.log.path)), 100)
+            self.assertEqual(self.log._size, self.log.path.stat().st_size)
+            self.assertEqual(self.log._retention_remaining, self.log.settings.max_total_mb * 1_000_000 - self.log._size)
+            clock.return_value = 12
+            self.log.emit("PROGRESS", "Next photo")
+            self.assertEqual(inspect.call_count, 2)
+            self.log._retention_remaining = 1
+            self.log.emit("PROGRESS", "Check the limit")
+            self.assertEqual(inspect.call_count, 3)
+
 
     def fake_environment(self):
         python = self.root / ".venv" / "Scripts" / "python.exe"

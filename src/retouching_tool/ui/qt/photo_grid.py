@@ -2,10 +2,12 @@
 
 from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import QSignalBlocker, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QColorSpace, QIcon, QImage, QPainter, QPixmap
-from PySide6.QtWidgets import QAbstractItemView, QListView, QListWidget, QListWidgetItem, QStyle
+from PySide6.QtCore import QRect, QSignalBlocker, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QColorSpace, QIcon, QImage, QPainter, QPalette, QPen, QPixmap
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QListView, QListWidget, QListWidgetItem, QMenu, QStyle,
+                               QStyledItemDelegate, QStyleOptionButton)
 
+from ...application.curation import Choice, Review
 from ...errors import RetouchingError
 
 
@@ -22,7 +24,76 @@ def pixmap(display):
     return QPixmap.fromImage(display_image(display).copy())
 
 
+class PhotoTile(QStyledItemDelegate):
+    def sizeHint(self, option, index):
+        return self.parent().gridSize()
+
+    @staticmethod
+    def check_rect(rect):
+        return QRect(rect.left() + 6, rect.top() + 6, 22, 22)
+
+    def paint(self, painter, option, index):
+        grid = self.parent()
+        rect = option.rect.adjusted(2, 2, -2, -2)
+        palette = option.palette
+        accent = palette.highlight().color()
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        painter.save()
+        painter.setClipRect(rect)
+        painter.fillRect(rect, palette.base())
+        area = rect.adjusted(3, 3, -3, -option.fontMetrics.height() - 9)
+        neutral = QColor("#353535") if palette.base().color().lightness() < 128 else QColor("#e6e6e6")
+        painter.fillRect(area, palette.base() if QApplication.instance().property("contrastMode") else neutral)
+        icon = index.data(Qt.ItemDataRole.DecorationRole)
+        if icon:
+            icon.paint(painter, area, Qt.AlignmentFlag.AlignCenter)
+        if selected:
+            painter.setPen(QPen(accent, 3))
+            painter.drawRect(rect.adjusted(1, 1, -2, -2))
+        if option.state & QStyle.StateFlag.State_HasFocus:
+            painter.setPen(QPen(palette.text().color(), 1, Qt.PenStyle.DotLine))
+            painter.drawRect(rect.adjusted(3, 3, -4, -4))
+        check = QStyleOptionButton()
+        check.rect = self.check_rect(option.rect)
+        check.palette = palette
+        enabled = index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked.value
+        check.state = QStyle.StateFlag.State_Enabled | (QStyle.StateFlag.State_On if enabled else QStyle.StateFlag.State_Off)
+        painter.fillRect(check.rect, palette.base())
+        check.rect.adjust(3, 3, -3, -3)
+        grid.style().drawPrimitive(QStyle.PrimitiveElement.PE_IndicatorCheckBox, check, painter, grid)
+        row = index.row()
+        badges = []
+        if row in grid.conflicts:
+            badges.append("Conflict")
+        elif row in grid.unreadable:
+            badges.append("Error")
+        if row in grid.pinned:
+            badges.append("Pinned")
+        if row in grid.reviews:
+            badges.append("Note")
+        for i, badge in enumerate(badges):
+            width = option.fontMetrics.horizontalAdvance(badge) + 10
+            height = option.fontMetrics.height() + 3
+            badge_rect = QRect(area.right() - width - 1, area.top() + 2 + i * (height + 2), width, height)
+            painter.fillRect(badge_rect, palette.highlight() if i or badge in ("Pinned", "Note") else QColor("#942b35"))
+            painter.setPen(palette.highlightedText().color() if badge in ("Pinned", "Note") else QColor("white"))
+            painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge)
+        painter.setPen(palette.text().color())
+        caption = option.fontMetrics.elidedText(index.data(), Qt.TextElideMode.ElideMiddle, rect.width() - 12)
+        painter.drawText(QRect(rect.left(), area.bottom(), rect.width(), rect.bottom() - area.bottom() - 1),
+                         Qt.AlignmentFlag.AlignCenter, caption)
+        painter.restore()
+
+    def editorEvent(self, event, model, option, index):
+        # The grid handles only the anchored indicator and keyboard toggles.
+        return False
+
+
 class PhotoGrid(QListWidget):
+    dropped = Signal(tuple)
+    marked = Signal()
+    review_requested = Signal(int)
+    _sizes = ((112, 111), (144, 136), (194, 168))
     histogram_changed = Signal(object)
     _histogram_role = Qt.ItemDataRole.UserRole + 1
 
@@ -36,61 +107,233 @@ class PhotoGrid(QListWidget):
         self.setWrapping(True)
         self.setWordWrap(False)
         self.setUniformItemSizes(True)
-        self.setGridSize(QSize(150, 130))
-        self.setIconSize(QSize(108, 88))
-        self.setMinimumHeight(150)
+        self.pinned = set()
+        self.reviews = {}
+        self.conflicts = set()
+        self.unreadable = set()
+        self._filter = "all"
+        self._visible = []
+        self._pending = {}
+        self._priority = []
+        self._checking = None
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setItemDelegate(PhotoTile(self))
+        self.setAcceptDrops(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
+        self.set_thumbnail_size(1)
+        self.setMinimumHeight(140)
         self.setAccessibleName("Source photos. Double-click or press Enter to preview. Check photos to include them in the batch.")
         self._placeholder = self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
         self._warning = self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning)
         self._index = None
-        self._next_row = 0
         self._future = None
         self._closing = False
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="desktop-thumbnail")
         self._timer = QTimer(self, interval=10, singleShot=True)
         self._timer.timeout.connect(self._load_next)
         self.itemSelectionChanged.connect(self.publish_histogram)
+        self.verticalScrollBar().valueChanged.connect(self._prioritize)
+
+    def set_thumbnail_size(self, size):
+        width, height = self._sizes[size]
+        self.setGridSize(QSize(width, height + self.fontMetrics().height() + 16))
+        self.setIconSize(QSize(width - 10, height))
+        self.doItemsLayout()
+        if self.currentItem() and not self.currentItem().isHidden():
+            self.scrollToItem(self.currentItem())
+        self._prioritize()
+
+    def _prioritize(self):
+        if not self._pending:
+            return
+        columns = max(1, self.viewport().width() // self.gridSize().width())
+        start = self.verticalOffset() // self.gridSize().height() * columns
+        count = (2 + self.viewport().height() // self.gridSize().height()) * columns
+        self._priority = [r for r in reversed(self._visible[start:start + count]) if r in self._pending]
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_pending"):
+            self._prioritize()
+
+    def choice(self, row):
+        return Choice(self.item(row).checkState() == Qt.CheckState.Checked, row in self.pinned,
+                      self.reviews.get(row, Review()))
+
+    def choices(self):
+        return tuple(self.choice(row) for row in range(self.count()))
+
+    def set_review(self, row, review):
+        if review:
+            self.reviews[row] = review
+        else:
+            self.reviews.pop(row, None)
+        self.marked.emit()
+        self.viewport().update()
+
+    def toggle_pin(self, row=None):
+        row = self.currentRow() if row is None else row
+        if row >= 0 and row not in self.unreadable:
+            self.pinned.symmetric_difference_update({row})
+            self.marked.emit()
+            self.viewport().update()
+
+    def toggle_check(self, row):
+        item = self.item(row)
+        if item:
+            item.setCheckState(Qt.CheckState.Unchecked if item.checkState() == Qt.CheckState.Checked
+                               else Qt.CheckState.Checked)
+
+    def filter_rows(self, value):
+        self._filter = value
+        shown = {"pinned": self.pinned, "notes": self.reviews, "conflicts": self.conflicts,
+                 "unreadable": self.unreadable}.get(value)
+        visible = []
+        for row in range(self.count()):
+            item = self.item(row)
+            if value in ("included", "excluded"):
+                show = (item.checkState() == Qt.CheckState.Checked) == (value == "included")
+            else:
+                show = shown is None or row in shown
+            if show:
+                visible.append(row)
+            if item.isHidden() == show:
+                item.setHidden(not show)
+        self._visible = visible
+        if self.currentRow() not in visible:
+            self.setCurrentRow(visible[0] if visible else -1)
+        self._prioritize()
+        self.viewport().update()
+
+    def mousePressEvent(self, event):
+        item = self.itemAt(event.position().toPoint())
+        if (item and event.button() == Qt.MouseButton.LeftButton
+                and PhotoTile.check_rect(self.visualItemRect(item)).contains(event.position().toPoint())):
+            self._checking = item
+            event.accept()
+        else:
+            self._checking = None
+            super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._checking is not None:
+            pressed, self._checking = self._checking, None
+            item = self.itemAt(event.position().toPoint())
+            if item is pressed and PhotoTile.check_rect(self.visualItemRect(item)).contains(event.position().toPoint()):
+                self.toggle_check(self.row(item))
+            event.accept()
+        else:
+            super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        item = self.itemAt(event.position().toPoint())
+        if item and PhotoTile.check_rect(self.visualItemRect(item)).contains(event.position().toPoint()):
+            event.accept()
+        else:
+            super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.modifiers() == Qt.KeyboardModifier.NoModifier and self.currentItem():
+            if event.key() in (Qt.Key.Key_I, Qt.Key.Key_Space):
+                self.toggle_check(self.currentRow())
+                return
+            if event.key() == Qt.Key.Key_P:
+                self.toggle_pin()
+                return
+            if event.key() == Qt.Key.Key_R:
+                self.review_requested.emit(self.currentRow())
+                return
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event):
+        item = self.itemAt(event.pos()) or self.currentItem()
+        if not item:
+            return
+        row = self.row(item)
+        menu = QMenu(self)
+        menu.addAction("Exclude" if self.choice(row).included else "Include", lambda: self.toggle_check(row))
+        menu.addAction("Unpin" if row in self.pinned else "Pin for comparison", lambda: self.toggle_pin(row)
+                       ).setEnabled(row not in self.unreadable)
+        menu.addAction("Review notes…", lambda: self.review_requested.emit(row))
+        menu.exec(event.globalPos())
+        menu.deleteLater()
+
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if urls and all(url.isLocalFile() for url in urls):
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event):
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        urls = event.mimeData().urls()
+        if urls and all(url.isLocalFile() for url in urls):
+            event.acceptProposedAction()
+            self.dropped.emit(tuple(url.toLocalFile() for url in urls))
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self._visible:
+            painter = QPainter(self.viewport())
+            painter.setPen(self.palette().color(QPalette.ColorRole.Text))
+            text = ("No photos match this filter" if self.count() else
+                    "Drop a folder or photos here\n\nDouble-click or press Enter to preview a photo")
+            painter.drawText(self.viewport().rect().adjusted(10, 10, -10, -10),
+                             Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, text)
+            painter.end()
 
     def publish_histogram(self):
         selected = self.selectedItems()
         bins = selected[0].data(self._histogram_role) if selected else None
         self.histogram_changed.emit(bins or ())
 
-    def set_index(self, index):
+    def set_index(self, index, restored=None):
         with QSignalBlocker(self):
+            self._checking = None
             self.clear()
             self._index = index
-            self._next_row = 0
+            self._pending.clear()
+            self._priority.clear()
+            self.pinned.clear()
+            self.reviews.clear()
+            self.unreadable.clear()
+            self.conflicts.clear()
             if index is not None:
                 conflicts = {path for group in index.name_conflicts for path in group}
-                for image in index.images:
+                for row, image in enumerate(index.images):
+                    choice = restored.choices[row] if restored else Choice()
+                    if choice.pinned:
+                        self.pinned.add(row)
+                    if choice.review:
+                        self.reviews[row] = choice.review
+                    if image.header is not None:
+                        self._pending[row] = None
+                    else:
+                        self.unreadable.add(row)
                     item = QListWidgetItem(self._warning if image.issue else self._placeholder, image.path.name, self)
                     item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable)
                     item.setData(Qt.ItemDataRole.UserRole, image.image_id)
-                    item.setCheckState(Qt.CheckState.Checked)
+                    item.setCheckState(Qt.CheckState.Checked if choice.included else Qt.CheckState.Unchecked)
                     details = image.issue or f"{image.header.width} × {image.header.height}"
                     if image.path in conflicts:
+                        self.conflicts.add(row)
                         item.setBackground(QColor("#ffd6df"))
                         item.setForeground(QColor("#451324"))
                         details += f"\nDuplicate source name: {image.path.stem}"
                     item.setToolTip(f"{image.path}\n{details}" + ("" if image.issue else "\nDouble-click to preview"))
             if self.count():
-                self.setCurrentRow(0)
+                self.setCurrentRow(restored.current if restored else 0)
+            self.filter_rows("all")
+            self.doItemsLayout()
+            if restored:
+                self.verticalScrollBar().setValue(restored.scroll)
         self.publish_histogram()
         if not self._closing:
             self._timer.start()
 
     def _thumbnail_icon(self, display):
-        size = self.iconSize()
-        # Leave a gutter for the native icon-view check indicator.
-        photo = pixmap(display).scaled(size - QSize(16, 8), Qt.AspectRatioMode.KeepAspectRatio,
-                                       Qt.TransformationMode.SmoothTransformation)
-        tile = QPixmap(size)
-        tile.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(tile)
-        painter.drawPixmap((size.width() - photo.width()) // 2, (size.height() - photo.height()) // 2, photo)
-        painter.end()
-        return QIcon(tile)
+        return QIcon(pixmap(display))
 
     def _load_next(self):
         if self._future is not None:
@@ -114,14 +357,12 @@ class PhotoGrid(QListWidget):
                         item.setData(self._histogram_role, display.histogram)
                     if item.isSelected():
                         self.publish_histogram()
-        while self._next_row < self.count():
-            row = self._next_row
-            self._next_row += 1
+        if self._pending:
+            row = self._priority.pop() if self._priority else next(iter(self._pending))
+            self._pending.pop(row)
             image = self._index.images[row]
-            if image.header is not None:
-                self._future = (self._index, row, self._executor.submit(self.preview_service.thumbnail, image))
-                self._timer.start()
-                break
+            self._future = (self._index, row, self._executor.submit(self.preview_service.thumbnail, image))
+            self._timer.start()
 
     def shutdown(self):
         if not self._closing:

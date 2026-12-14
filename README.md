@@ -101,10 +101,17 @@ Saving creates the default `config.json` or updates the file passed to `--config
 Relative paths resolve from that file's directory. Folder changes apply to future
 previews and batches. Existing jobs retain their recorded paths.
 
-When a model is required, download the specified files from the publisher and
-place them at the paths shown on the stage card. The default model folder is
-`models/`, configurable through `paths.checkpoints`. On the stage card, choose
-**Settings → Check required model files** after placement.
+Open **AI models…** to see all eight model entries used by the available operations,
+including operations outside your pipeline. The window checks the folder configured
+in **Settings…** (`models/` by default). Choose **Download** next to a missing
+model to fetch its missing files from the publisher. You can queue several models
+and cancel individual transfers. The window shows progress and verifies the files.
+Downloads are opt-in. The app never sends photos or their analysis to publishers.
+
+**Details** lists the version, publisher page and exact file paths for manual
+installation. Use **Recheck all** after placing files yourself. If a checksum is
+wrong, inspect and move the incorrect file aside before downloading a replacement.
+Enable any recovered operation explicitly on its card.
 
 Pipeline files use version 1 and registered operation versions. From the project
 folder, `run.cmd --pipeline pipelines\Natural.json` opens Natural directly.
@@ -118,8 +125,17 @@ Use **Preset** above the stages to load it again. To use another folder, change
 **Settings… → Folders → Pipeline presets**. If you switch presets with unsaved
 changes, choose **Cancel** to keep editing or **Discard** to load the selection.
 
-Choosing sources starts a scan and shows thumbnails and disk estimates. Use the
-thumbnail checkboxes to include photos in a batch. Double-click a thumbnail or
+Drop a folder or photos on the contact sheet, or choose them in the source controls.
+After scanning, **Change sources…** reveals the folder and recursion controls.
+The photo outline marks the viewed photo. Checkboxes determine batch inclusion.
+Use **Check shown** or **Uncheck shown** to adjust just a filtered view. Return to
+**All photos** for the whole shoot. The grid remembers unchanged files, pins and
+notes across scans and launches. Changed and newly added photos start included.
+The theme picker offers **System**, **Light** and **Dark**.
+
+Use **P** to pin a photo for sample comparisons, **I** to toggle batch inclusion
+or **R** to record observations. These commands also work in previews. **Save
+notes…** writes a local text file that includes source paths. Double-click a thumbnail or
 press Enter on the selected photo to open the source. Choose **Run pipeline** in
 that window to see the result. Comparisons open in **Side-by-side**. Choose
 **Overlay** to see the result at full width. Hold **Shift** to inspect the input
@@ -127,7 +143,9 @@ at the same zoom and position, then release it to return to the result. Scroll o
 or use **+** and **−** to zoom around the center. Drag either image to pan both.
 Select **100%** to inspect the current detail at one image pixel per physical
 screen pixel. **Fit** shows the
-whole photo again.
+whole photo again. Use the arrow keys to navigate, or Alt+Left and Alt+Right
+when editing a value. **Edit operation…** opens a stage and returns to the
+same detail when you close it.
 
 On a stage card, **Preview** compares the
 source with the stage result. **Preview in pipeline** includes earlier enabled
@@ -136,21 +154,39 @@ settings. For pixel stages, choose **Blend mode** and adjust **Blending** to
 set its opacity. **Normal** uses the stage result, **Screen** lightens edited
 pixels, and **Darken** keeps the darker value of each edited RGB channel.
 
-Choose a destination and set the schedule and JPEG options. Disk status updates
+Choose **Pinned** in stage preview to compare the same draft across a sample.
+Open the position menu to jump to a photo or see which photos have been viewed
+with the current settings.
+**Apply to pipeline** changes the shared stage for every included photo.
+**Revert draft** restores the last applied values. **Undo** and **Redo** work
+on committed pipeline edits. Expand a stage for **Duplicate** and **Reset**.
+The asterisk next to a stage number marks a difference from the saved pipeline.
+
+Enter an output path or use **Use Exports** to select an editable `Exports`
+subfolder beside the source photos. This shortcut requires one source directory
+and **Include subfolders** turned off. Recursive scans require an output path
+outside the source tree. Missing folders are created only when processing starts.
+Expand **Export settings…** for scheduling, format controls, the enabled and
+skipped stages and the disk estimate. Disk status updates
 automatically when you select folders, rescan, change the included photos, or
 switch schedules. Select **Start processing** when the batch is ready.
 The processing window shows progress and per-photo results. **Pause** waits for
 the current unit to finish. **Continue** resumes the open batch. **Break** asks
 for confirmation before canceling the remaining work and keeps completed exports.
+Filter by outcome or warning cause and double-click a result for details. After
+processing, choose **Compare export…** to inspect a verified output against its
+original or **Select failed photos for a new batch** to change the selection.
+Starting again repeats all path, disk and collision checks.
 Use **Export warnings and errors…** to save the current batch's messages to a
-UTF-8 text file before closing the progress window. Closing the window or the
-application discards the batch. Auto ReTouch asks for confirmation when you
-close the application. To finish a shoot later, reopen it, start a fresh batch
+UTF-8 text file before closing the progress window. For unfinished work,
+**Keep batch open** preserves Continue and the report. Confirming disposal or
+application exit discards the batch. To finish a shoot later, reopen it, start a fresh batch
 with the restored settings and choose **Skip existing files**.
 
 Auto ReTouch keeps the working pipeline, selected preset, source selection,
 recursion checkbox, destination, processing mode, export format, each format's
-options and window sizes in `state.json` in the application root, next to the default
+options, theme, thumbnail size, recent photo choices and window sizes in
+`state.json` in the application root, next to the default
 `config.json`. The main window, photo preview, stage preview and batch progress
 dialog remember their sizes independently. Job files use the temporary folder
 selected in Settings. Older installations migrate their desktop settings on launch.
