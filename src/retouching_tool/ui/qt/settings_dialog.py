@@ -4,9 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox,
-                               QVBoxLayout)
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
+                               QGridLayout, QGroupBox, QLabel, QLineEdit, QPushButton, QScrollArea,
+                               QSpinBox, QVBoxLayout, QWidget)
 
 from ...config import FolderSettings, LoggingSettings, ScalingSettings, LOG_LEVELS, LOG_LIMITS
 from ...errors import RetouchingError
@@ -24,8 +24,13 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.application = application
         self.setWindowTitle("Settings")
-        self.resize(580, 440)
-        layout = QVBoxLayout(self)
+        self.resize(660, min(740, self.screen().availableGeometry().height() - 80))
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
+        outer.addWidget(scroll)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
         config = application.config
         location = QFormLayout()
         location.addRow("Configuration file", _label(str(config.file)))
@@ -36,19 +41,20 @@ class SettingsDialog(QDialog):
         layout.addLayout(location)
 
         self.folder_group = QGroupBox("Folders")
-        folders = QFormLayout(self.folder_group)
+        folders = QGridLayout(self.folder_group)
         self.fields = {}
-        for name, title in (("checkpoints", "Checkpoints"), ("pipelines", "Pipeline presets"),
-                            ("temporary", "Temporary artifacts"), ("logs", "Logs")):
+        paths = (("checkpoints", "Checkpoints"), ("pipelines", "Pipeline presets"),
+                 ("temporary", "Temporary artifacts"), ("logs", "Logs"))
+        for index, (name, title) in enumerate(paths):
             field = QLineEdit(getattr(config.folders, name), accessibleName=title)
             self.fields[name] = field
             browse = QPushButton("Browse…", accessibleName=f"Browse for {title.lower()}")
             browse.clicked.connect(partial(self._browse, name))
-            row = QHBoxLayout()
-            row.addWidget(field)
-            row.addWidget(browse)
-            folders.addRow(title, row)
-            folders.addRow("", _label(f"In use: {getattr(config, name)}"))
+            row = 2 * index
+            folders.addWidget(QLabel(title), row, 0)
+            folders.addWidget(field, row, 1)
+            folders.addWidget(browse, row, 2)
+            folders.addWidget(_label(f"In use: {getattr(config, name)}"), row + 1, 1, 1, 2)
         layout.addWidget(self.folder_group)
 
         self.scaling_group = QGroupBox("Image scaling")
@@ -76,12 +82,14 @@ class SettingsDialog(QDialog):
             self.limits[name] = control
             log.addRow(title, control)
         layout.addWidget(self.log_group)
+        layout.addStretch()
+        scroll.setWidget(content)
         self.message = _label("")
-        layout.addWidget(self.message)
+        outer.addWidget(self.message)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.accepted.connect(self._save)
         self.buttons.rejected.connect(self.reject)
-        layout.addWidget(self.buttons)
+        outer.addWidget(self.buttons)
 
         self.pending = None
         self.timer = QTimer(self, interval=50)

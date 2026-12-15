@@ -71,7 +71,7 @@ class PreviewTests(unittest.TestCase):
     def test_preview_preserves_orientation_and_executes_isolated_or_enabled_stages(self):
         original_bytes = self.path.read_bytes()
         thumbnail = self.service.thumbnail(self.item)
-        self.assertEqual((thumbnail.width, thumbnail.height), (100, 160))
+        self.assertEqual((thumbnail.width, thumbnail.height), (200, 320))
         original = self.service.picture(self.index, self.item.image_id, "original")
         self.assertEqual((original.original.width, original.original.height), (400, 640))
         self.assertIsNone(original.result)
@@ -125,7 +125,7 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual((whole.result.width, whole.result.height), (96, 2400))
         self.assertGreater(whole.result.rgb[0], source.rgb[0])
         thumbnail = self.service.thumbnail(index.images[0])
-        self.assertEqual(thumbnail.height, 160)
+        self.assertEqual(thumbnail.height, 320)
         self.assertIsNone(thumbnail.overview)
 
     def test_affected_pixels_compare_only_the_selected_stage_after_blending(self):

@@ -19,7 +19,7 @@ from ..pipeline.validation import validate_pipeline
 from ..storage.batch_paths import current_file_stamp
 from .batch import IndexedImage, SourceIndex
 
-THUMBNAIL_SIZE = 160
+THUMBNAIL_SIZE = 320
 OVERVIEW_SIZE = 1600
 # Input and one blended float32 RGB result. Larger images still render at native resolution.
 COMPARISON_PIXEL_BUDGET = 768 * 1024 * 1024
@@ -209,6 +209,7 @@ class PreviewService:
         log = ImageDiagnostics(self.diagnostics)
         runtime = JpegRuntime(log, image.image_id)
         try:
+            # One scan supplies every display size, including a later switch to Large.
             return self._source_display(image, runtime, THUMBNAIL_SIZE)
         except Exception as exc:
             runtime.emit("THUMBNAIL_FAILED", "Cannot display the source thumbnail. Inspect the photo or scan again.",

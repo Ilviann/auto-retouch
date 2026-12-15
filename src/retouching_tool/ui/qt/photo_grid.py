@@ -8,10 +8,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QListView, QList
                                QStyledItemDelegate, QStyleOptionButton)
 
 from ...application.curation import Choice, Review
+from ...application.preview import THUMBNAIL_SIZE
 from ...errors import RetouchingError
 
 
 SRGB = QColorSpace(QColorSpace.NamedColorSpace.SRgb)
+THUMBNAIL_SIZES = (("Small", 80), ("Medium", 160), ("Large", THUMBNAIL_SIZE))
 
 
 def display_image(display):
@@ -54,12 +56,12 @@ class PhotoTile(QStyledItemDelegate):
             painter.setPen(QPen(palette.text().color(), 1, Qt.PenStyle.DotLine))
             painter.drawRect(rect.adjusted(3, 3, -4, -4))
         check = QStyleOptionButton()
-        check.rect = self.check_rect(option.rect)
+        check_area = self.check_rect(option.rect)
         check.palette = palette
         enabled = index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked.value
         check.state = QStyle.StateFlag.State_Enabled | (QStyle.StateFlag.State_On if enabled else QStyle.StateFlag.State_Off)
-        painter.fillRect(check.rect, palette.base())
-        check.rect.adjust(3, 3, -3, -3)
+        painter.fillRect(check_area, palette.base())
+        check.rect = check_area.adjusted(3, 3, -3, -3)
         grid.style().drawPrimitive(QStyle.PrimitiveElement.PE_IndicatorCheckBox, check, painter, grid)
         row = index.row()
         badges = []
@@ -71,17 +73,31 @@ class PhotoTile(QStyledItemDelegate):
             badges.append("Pinned")
         if row in grid.reviews:
             badges.append("Note")
-        for i, badge in enumerate(badges):
-            width = option.fontMetrics.horizontalAdvance(badge) + 10
-            height = option.fontMetrics.height() + 3
-            badge_rect = QRect(area.right() - width - 1, area.top() + 2 + i * (height + 2), width, height)
-            painter.fillRect(badge_rect, palette.highlight() if i or badge in ("Pinned", "Note") else QColor("#942b35"))
-            painter.setPen(palette.highlightedText().color() if badge in ("Pinned", "Note") else QColor("white"))
-            painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge)
+        if badges:
+            self._paint_badges(painter, option, area, check_area, badges)
         painter.setPen(palette.text().color())
         caption = option.fontMetrics.elidedText(index.data(), Qt.TextElideMode.ElideMiddle, rect.width() - 12)
         painter.drawText(QRect(rect.left(), area.bottom(), rect.width(), rect.bottom() - area.bottom() - 1),
                          Qt.AlignmentFlag.AlignCenter, caption)
+        painter.restore()
+
+    @staticmethod
+    def _paint_badges(painter, option, area, check_area, badges):
+        # Keep the whole stack beside the checkbox, even at Small with large UI fonts.
+        space = area.adjusted(0, 2, -2, -2)
+        space.setLeft(check_area.right() + 2)
+        widths = [option.fontMetrics.horizontalAdvance(badge) + 10 for badge in badges]
+        height = option.fontMetrics.height() + 3
+        scale = min(1, space.width() / max(widths), space.height() / (len(badges) * (height + 2) - 2))
+        painter.save()
+        painter.translate(space.right() + 1, space.top())
+        painter.scale(scale, scale)
+        for i, (badge, width) in enumerate(zip(badges, widths)):
+            rect = QRect(-width, i * (height + 2), width, height)
+            warning = badge in ("Conflict", "Error")
+            painter.fillRect(rect, QColor("#942b35") if warning else option.palette.highlight())
+            painter.setPen(QColor("white") if warning else option.palette.highlightedText().color())
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, badge)
         painter.restore()
 
     def editorEvent(self, event, model, option, index):
@@ -93,7 +109,6 @@ class PhotoGrid(QListWidget):
     dropped = Signal(tuple)
     marked = Signal()
     review_requested = Signal(int)
-    _sizes = ((112, 111), (144, 136), (194, 168))
     histogram_changed = Signal(object)
     _histogram_role = Qt.ItemDataRole.UserRole + 1
 
@@ -135,9 +150,10 @@ class PhotoGrid(QListWidget):
         self.verticalScrollBar().valueChanged.connect(self._prioritize)
 
     def set_thumbnail_size(self, size):
-        width, height = self._sizes[size]
-        self.setGridSize(QSize(width, height + self.fontMetrics().height() + 16))
-        self.setIconSize(QSize(width - 10, height))
+        _, edge = THUMBNAIL_SIZES[size]
+        # Leave the tile borders and filename outside the square image area.
+        self.setGridSize(QSize(edge + 10, edge + self.fontMetrics().height() + 16))
+        self.setIconSize(QSize(edge, edge))
         self.doItemsLayout()
         if self.currentItem() and not self.currentItem().isHidden():
             self.scrollToItem(self.currentItem())

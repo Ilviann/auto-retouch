@@ -44,7 +44,39 @@ photographer-owned presets were left unchanged.
 | Outcomes | Real subprocess runs, both schedules, progress, pause, recovery, cancellation and diagnostic overflow. A mixed-result run separated warnings and failures, preserved report access and selected only failures before fresh preflight. Cause groups count each image once and row details use the selected photo’s message. |
 | Verified export | Open the source and actual output using the saved receipt. Covered JPEG, JPEG XL, PNG, TIFF and BMP. A modified export was rejected. |
 
-### Display and scale checks
+### Dark theme and thumbnail sizes
+
+On 16 December 2026 the Windows 11 Qt style reproduced pale numeric fields
+and tool buttons with Windows set to Light and Auto ReTouch set to Dark.
+The app now sets Qt’s color scheme as well as its palette. System and high
+contrast release the override. Older Windows widget styles use Qt Fusion in
+Dark mode because they still painted light controls with the dark scheme.
+
+Checked the rendered workspace, photo and stage previews, Settings, Diagnostics,
+review notes, model list, operation picker and progress dialog with synthetic
+images. The Settings form scrolls on short displays so fields keep their full
+height. All 21 focused checks passed across `test_desktop_batch.py` (17),
+`test_preview.py` (2) and the two Qt import boundary tests. Four desktop tests
+also ran with the Windows 11 renderer at 100%, 125% and 150% scaling. They
+covered theme changes, reopening, simulated high contrast, the inclusion
+checkbox with large text, both photo orientations and cache reuse. The
+Windows 11 machine also exercised Qt’s older Windows Vista style. Actual
+Windows 10 and Windows high-contrast appearance remain unverified.
+
+Small, Medium and Large fit the photo’s longest side within 80, 160 and 320
+logical pixels. The frame and filename occupy additional space. One scan
+caches up to 320 px per photo, preserving aspect ratio and leaving smaller
+sources at their original size. The size selector still stores its index.
+
+On the development machine, an offscreen 1024 × 640 window indexed and
+loaded 500 generated 800 × 800 JPEGs in 6.93 seconds using Python 3.14.7,
+Pillow 13.0.0 and PySide6 6.12.0. There were 500 unique thumbnail reads and
+zero failures across scrolling, filtering and repeated size changes. The
+selected photo, pin and exclusion survived. Windows reported a 300.02 MiB
+peak working set for the desktop process and 99.93 MiB in use after close.
+This check involved no processing stages or models.
+
+### Earlier display and scale checks
 
 Qt offscreen checks used synthetic images, long paths, light and dark themes
 and scale factors 1, 1.25 and 1.5. The selected row stayed current and Start

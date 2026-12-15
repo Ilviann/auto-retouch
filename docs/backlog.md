@@ -57,6 +57,7 @@ identified in their design documents.
 | Product identity alignment | U35, U47 | Auto ReTouch and Neyrome appear in runtime/UI/CLI and source package metadata. Verified JPEG provenance records Auto ReTouch and the application version while retaining source photographer credits. |
 | 6. Distribution and target-hardware acceptance | U01, U07, U21–U29, U42 | Pending: release dependency/license audit, asset provisioning instructions, offline full workflow, minimum 6 GB NVIDIA/16 GB RAM approximately 500-photo acceptance. |
 | 5. Desktop updates | U14, U15, U38, U68–U72, U85–U87 | Implemented. Photo choices, pins, reversible editing, sample comparisons, on-demand model installation, missing destination creation, grouped job causes, failed photo selection and verified export inspection. [Evidence](verification/desktop-updates.md). |
+| 5. Dark theme and thumbnail sizes | U16, U66, U88 | Implemented. Native controls follow the theme and all three thumbnail sizes share one decode per photo. [Evidence](verification/desktop-updates.md#dark-theme-and-thumbnail-sizes). |
 | 5. Remaining diagnostics and maintenance | U30, U49 | Lower priority. Continue testing report completeness under storage pressure. |
 
 Ordinary app verification uses the existing DirectML environment. Setup tests and

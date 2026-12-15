@@ -21,7 +21,7 @@ from ...application.curation import PhotoSelection, comparison_label, review_rep
 from ...errors import ResizeApprovalRequired, RetouchingError
 from ...imaging.source import SOURCE_EXTENSIONS
 from ...imaging.export_settings import FORMATS, BmpSettings, JpegSettings, JxlSettings, PngSettings, TiffSettings, encode_settings
-from .photo_grid import PhotoGrid
+from .photo_grid import THUMBNAIL_SIZES, PhotoGrid
 from .photo_review import PhotoReview
 from .picture_window import PictureComparison, PictureWindow
 from .stage_preview_window import StagePreviewWindow, confirm_resize
@@ -314,9 +314,10 @@ class BatchPanel(QWidget):
                            ("With notes", "notes")):
             self.filter.addItem(label, key)
         self.thumbnail_size = QComboBox(objectName="thumbnailSize", accessibleName="Thumbnail size")
-        self.thumbnail_size.addItems(("Small", "Medium", "Large"))
+        self.thumbnail_size.addItems([name for name, _ in THUMBNAIL_SIZES])
         self.thumbnail_size.setCurrentIndex(1)
-        self.thumbnail_size.setToolTip("Thumbnail size")
+        self.thumbnail_size.setToolTip("Thumbnail size (longest side)\n" +
+                                       " · ".join(f"{name} {edge} px" for name, edge in THUMBNAIL_SIZES))
         self.pin = _button("Pin", "pinPhoto", lambda: self.images.toggle_pin())
         self.pin.setToolTip("Pin for comparison (P). Pins are independent of batch inclusion.")
         self.notes = _button("Review…", "reviewPhoto", lambda: self._review(self.images.currentRow()))

@@ -181,6 +181,69 @@ class DesktopBatchTests(unittest.TestCase):
             self.until(lambda: marker.exists() and panel.pause.isEnabled(), "worker did not reach a checkpoint")
         marker.unlink()
 
+    def test_dark_theme_applies_to_native_controls_and_restores_on_restart(self):
+        platform_style = self.qt.style().name()
+        window, panel = self.open_window(pipeline=ROOT / "examples/pipelines/reference.json")
+        theme = window.appearance
+        card = window.pipeline_page.stage_cards["exposure-reference"]
+        card.expand.setChecked(True)
+        panel.export_toggle.setChecked(True)
+
+        def surface(widget, dark):
+            # Native Windows controls can paint a light surface despite a dark QPalette.
+            image = widget.grab().toImage()
+            average = image.scaled(1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                   Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
+            self.assertEqual(average.lightness() < 128, dark, widget.objectName() or type(widget).__name__)
+
+        # The offscreen plugin ignores color scheme requests, so also check the
+        # override sent to platform styles when the app theme differs from Windows.
+        with patch.object(theme.hints, "setColorScheme", wraps=theme.hints.setColorScheme) as override:
+            for name in ("Dark", "Light", "Dark"):
+                theme.selector.setCurrentText(name)
+                self.qt.processEvents()
+                override.assert_called_with(Qt.ColorScheme[name])
+                for widget in (panel.source_text, panel.destination, panel.filter, panel.quality,
+                               card.parameters["stops"], card.parameters["blend"].reset,
+                               card.settings, card.expand, card.preview):
+                    surface(widget, name == "Dark")
+        self.close_window(window)
+        window, panel = self.open_window()
+        theme = window.appearance
+        self.assertEqual(theme.selector.currentText(), "Dark")
+        dialog = SettingsDialog(window, panel.application)
+        dialog.resize(580, 440)
+        dialog.show()
+        self.qt.processEvents()
+        for field in (*dialog.fields.values(), *dialog.limits.values(), dialog.level):
+            surface(field, True)
+            self.assertGreaterEqual(field.height(), field.minimumSizeHint().height())
+        self.assertTrue(dialog.buttons.visibleRegion().contains(dialog.buttons.rect().center()))
+        dialog.reject()
+        with patch.object(theme.hints, "unsetColorScheme", wraps=theme.hints.unsetColorScheme) as follow:
+            theme.selector.setCurrentText("System")
+            follow.assert_called_once()
+        dark = theme.hints.colorScheme() == Qt.ColorScheme.Dark
+        surface(panel.destination, dark)
+        if not dark:
+            self.assertEqual(self.qt.style().name(), platform_style)
+
+    def test_high_contrast_releases_the_app_color_scheme(self):
+        window, _ = self.open_window()
+        theme = window.appearance
+        theme.selector.setCurrentText("Dark")
+        with patch.object(theme.accessibility, "contrastPreference", return_value=Qt.ContrastPreference.HighContrast), \
+                patch.object(theme.hints, "unsetColorScheme", wraps=theme.hints.unsetColorScheme) as follow:
+            theme.apply()
+            follow.assert_called_once()
+            self.assertFalse(theme.selector.isEnabled())
+            self.assertFalse(window.styleSheet())
+        theme.apply()
+        self.assertTrue(theme.selector.isEnabled())
+        self.assertEqual(theme.selector.currentText(), "Dark")
+        self.assertLess(window.palette().window().color().lightness(), 128)
+        theme.selector.setCurrentText("System")
+
     def test_settings_save_cancel_card_recovery_and_disk_recheck(self):
         window, panel = self.open_window((self.source,))
         app = panel.application
@@ -1158,6 +1221,52 @@ class DesktopBatchTests(unittest.TestCase):
         panel.resume.click()
         self.until(lambda: panel.monitor.close_button.isEnabled(), "restarted job did not finish")
         self.assertIn("2 exported", panel.job_counts.text())
+
+    def test_thumbnail_sizes_fit_both_orientations_and_reuse_one_decode_per_photo(self):
+        landscape = self.source / "landscape.png"
+        portrait = self.source / "portrait.png"
+        Image.new("RGB", (800, 400), "#ab4567").save(landscape)
+        Image.new("RGB", (400, 800), "#ab4567").save(portrait)
+        _, panel = self.open_window()
+        grid = panel.images
+        service = panel.application.preview_service
+        with patch.object(service, "thumbnail", wraps=service.thumbnail) as reads:
+            panel._set_sources((landscape, portrait))
+            self.wait_for_scan(panel, 2)
+            item = grid.currentItem()
+            self.until(lambda: not grid._pending and grid._future is None, "thumbnails not shown")
+            self.assertEqual(panel.thumbnail_size.currentText(), "Medium")
+            self.assertEqual(grid.item(0).icon().availableSizes()[0].toTuple(), (320, 160))
+            self.assertEqual(grid.item(1).icon().availableSizes()[0].toTuple(), (160, 320))
+            for name, edge in (("Small", 80), ("Medium", 160), ("Large", 320)):
+                panel.thumbnail_size.setCurrentText(name)
+                self.qt.processEvents()
+                self.assertEqual(grid.iconSize().toTuple(), (edge, edge))
+                for row, (w, h) in enumerate(((edge, edge / 2), (edge / 2, edge))):
+                    tile = grid.viewport().grab(grid.visualItemRect(grid.item(row))).toImage()
+                    # The square photo area is above the filename. Sample through its center.
+                    center = tile.width() // 2
+                    width = sum(tile.pixelColor(i, center).name() == "#ab4567" for i in range(tile.width()))
+                    height = sum(tile.pixelColor(center, j).name() == "#ab4567" for j in range(tile.height()))
+                    self.assertAlmostEqual(width / tile.devicePixelRatio(), w, delta=1)
+                    self.assertAlmostEqual(height / tile.devicePixelRatio(), h, delta=1)
+                self.assertIs(grid.currentItem(), item)
+            self.assertEqual(reads.call_count, 2)
+
+    def test_small_thumbnail_badge_leaves_checkbox_clear_with_large_text(self):
+        _, panel = self.open_window((self.source,))
+        self.wait_for_scan(panel, 1)
+        grid = panel.images
+        grid.setFont(QFont("Segoe UI", 14))
+        panel.thumbnail_size.setCurrentText("Small")
+        self.qt.processEvents()
+        check = grid.itemDelegate().check_rect(grid.visualItemRect(grid.item(0)))
+        before = grid.viewport().grab(check).toImage()
+        grid.toggle_pin(0)
+        self.assertEqual(grid.viewport().grab(check).toImage(), before)
+        QTest.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton, pos=check.center())
+        self.assertFalse(grid.choice(0).included)
+        self.assertTrue(grid.choice(0).pinned)
 
     def test_thumbnail_cache_includes_offscreen_photos_and_survives_scrolling(self):
         original = next(iter(self.originals.values()))

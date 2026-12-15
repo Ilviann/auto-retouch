@@ -131,7 +131,12 @@ The photo outline marks the viewed photo. Checkboxes determine batch inclusion.
 Use **Check shown** or **Uncheck shown** to adjust just a filtered view. Return to
 **All photos** for the whole shoot. The grid remembers unchanged files, pins and
 notes across scans and launches. Changed and newly added photos start included.
-The theme picker offers **System**, **Light** and **Dark**.
+Choose **Small** (80 px), **Medium** (160 px, the default) or **Large** (320 px)
+above the grid. The size applies to the photo’s longest side. Changing it
+reuses the current scan and keeps the selected photo in view.
+
+The theme picker offers **System**, **Light** and **Dark**. **System** follows
+Windows. A Windows high-contrast setting takes priority over the app theme.
 
 Use **P** to pin a photo for sample comparisons, **I** to toggle batch inclusion
 or **R** to record observations. These commands also work in previews. **Save

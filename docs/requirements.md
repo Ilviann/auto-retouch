@@ -97,8 +97,9 @@ presets rather than fixed processing paths.
 | U85 | Restore unchanged photo choices, add independent pins and review notes, provide a compact filterable contact sheet and protect unfinished batch disposal with confirmation. |
 | U86 | Explain operation effects, readiness, effective targets and unavailable preview inputs. Support reversible pipeline editing, explicit draft application and inspection across a pinned sample. Reuse validated results for display changes within bounded memory. |
 | U87 | Show actionable batch progress and per-photo outcomes, grouped causes, selection of failed photos for another batch and inspection of verified exports. |
+| U88 | Keep text fields, buttons and other controls dark and readable in the Dark theme. Offer Small (80 px), Medium (160 px) and Large (320 px) thumbnails. |
 
-These updates were requested on 2026-12-14. The editable name `Exports`,
+U85–U87 were requested on 2026-12-14. The editable name `Exports`,
 the specific shortcuts, history and cache limits and the review tags are
 implementation defaults. Portrait acceptance, per-image parameter overrides
 and automatic preset changes are outside these desktop updates.
