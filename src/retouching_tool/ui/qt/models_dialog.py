@@ -10,6 +10,8 @@ from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabe
                                QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from ...errors import RetouchingError
+from .controls import dialog_heading
+from .icons import icon
 
 
 def _text(value=""):
@@ -41,6 +43,7 @@ class ModelRow(QFrame):
         heading.addWidget(self.action)
         layout.addLayout(heading)
         self.message = _text()
+        self.message.setObjectName("hint")
         self.message.setMinimumHeight(self.message.fontMetrics().height() + 2)
         layout.addWidget(self.message)
         self.progress = QProgressBar(accessibleName=f"Downloading {model.ref}")
@@ -71,6 +74,7 @@ class ModelRow(QFrame):
         self.item = item
         self.progress.hide()
         self.action.setEnabled(item.downloadable)
+        self.action.setIcon(icon("save" if item.downloadable else "about" if item.issues else "ready"))
         self.action.setText("Download" if item.downloadable else "Check files" if item.issues else "Installed")
         if not item.issues:
             status = "Verified"
@@ -109,6 +113,7 @@ class ModelsDialog(QDialog):
         self.pending = self.active = None
         self.closing = False
         layout = QVBoxLayout(self)
+        layout.addLayout(dialog_heading("models", "AI models"))
         layout.addWidget(_text(f"Model folder · {self.editor.checkpoints}"))
         layout.addWidget(_text("Downloads come from the publisher. After installation, enable the operation on its card."))
         scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
@@ -122,7 +127,7 @@ class ModelsDialog(QDialog):
         self.status = _text()
         buttons = QHBoxLayout()
         buttons.addWidget(self.status, 1)
-        self.check = QPushButton("Recheck all", autoDefault=False)
+        self.check = QPushButton(icon("refresh"), "Recheck all", autoDefault=False)
         self.check.clicked.connect(self.recheck)
         buttons.addWidget(self.check)
         self.close_button = QPushButton("Close", autoDefault=False)

@@ -17,7 +17,7 @@ from zipfile import ZipFile
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image, JpegImagePlugin
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
+from PySide6.QtCore import QEvent, QLocale, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QLabel,
@@ -182,67 +182,139 @@ class DesktopBatchTests(unittest.TestCase):
         marker.unlink()
 
     def test_dark_theme_applies_to_native_controls_and_restores_on_restart(self):
-        platform_style = self.qt.style().name()
+        # The previous desktop stored an appearance choice alongside unrelated settings.
+        (self.root / "state.json").write_text(json.dumps({"schema_version": 1, "appearance": "Light"}))
         window, panel = self.open_window(pipeline=ROOT / "examples/pipelines/reference.json")
         theme = window.appearance
         card = window.pipeline_page.stage_cards["exposure-reference"]
         card.expand.setChecked(True)
         panel.export_toggle.setChecked(True)
 
-        def surface(widget, dark):
+        def assert_dark(widget):
             # Native Windows controls can paint a light surface despite a dark QPalette.
-            image = widget.grab().toImage()
+            # Flat glyph buttons are transparent. Include the card underneath the glyph.
+            if card.isAncestorOf(widget):
+                image = card.grab(QRect(widget.mapTo(card, QPoint()), widget.size())).toImage()
+            else:
+                image = widget.grab().toImage()
+            self.assertFalse(image.isNull())
             average = image.scaled(1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
                                    Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
-            self.assertEqual(average.lightness() < 128, dark, widget.objectName() or type(widget).__name__)
+            self.assertLess(average.lightness(), 128, widget.objectName() or type(widget).__name__)
 
-        # The offscreen plugin ignores color scheme requests, so also check the
-        # override sent to platform styles when the app theme differs from Windows.
+        # The offscreen plugin ignores color scheme requests. Check the Windows hint as well.
         with patch.object(theme.hints, "setColorScheme", wraps=theme.hints.setColorScheme) as override:
-            for name in ("Dark", "Light", "Dark"):
-                theme.selector.setCurrentText(name)
-                self.qt.processEvents()
-                override.assert_called_with(Qt.ColorScheme[name])
-                for widget in (panel.source_text, panel.destination, panel.filter, panel.quality,
-                               card.parameters["stops"], card.parameters["blend"].reset,
-                               card.settings, card.expand, card.preview):
-                    surface(widget, name == "Dark")
+            theme.apply()
+            override.assert_called_with(Qt.ColorScheme.Dark)
+        self.qt.processEvents()
+        self.assertIsNone(window.findChild(QComboBox, "appearance"))
+        for widget in (panel.source_text, panel.destination, panel.filter, panel.quality,
+                       card.parameters["stops"], card.parameters["blend"].entry, card.parameters["blend"].reset,
+                       card.settings, card.expand, card.preview):
+            assert_dark(widget)
         self.close_window(window)
         window, panel = self.open_window()
-        theme = window.appearance
-        self.assertEqual(theme.selector.currentText(), "Dark")
+        self.assertEqual(panel.application.state.read()["appearance"], "Light")
+        self.assertIsNone(window.findChild(QComboBox, "appearance"))
+        assert_dark(panel.destination)
         dialog = SettingsDialog(window, panel.application)
         dialog.resize(580, 440)
         dialog.show()
         self.qt.processEvents()
         for field in (*dialog.fields.values(), *dialog.limits.values(), dialog.level):
-            surface(field, True)
+            assert_dark(field)
             self.assertGreaterEqual(field.height(), field.minimumSizeHint().height())
         self.assertTrue(dialog.buttons.visibleRegion().contains(dialog.buttons.rect().center()))
         dialog.reject()
-        with patch.object(theme.hints, "unsetColorScheme", wraps=theme.hints.unsetColorScheme) as follow:
-            theme.selector.setCurrentText("System")
-            follow.assert_called_once()
-        dark = theme.hints.colorScheme() == Qt.ColorScheme.Dark
-        surface(panel.destination, dark)
-        if not dark:
-            self.assertEqual(self.qt.style().name(), platform_style)
 
     def test_high_contrast_releases_the_app_color_scheme(self):
         window, _ = self.open_window()
         theme = window.appearance
-        theme.selector.setCurrentText("Dark")
         with patch.object(theme.accessibility, "contrastPreference", return_value=Qt.ContrastPreference.HighContrast), \
                 patch.object(theme.hints, "unsetColorScheme", wraps=theme.hints.unsetColorScheme) as follow:
             theme.apply()
             follow.assert_called_once()
-            self.assertFalse(theme.selector.isEnabled())
+            self.assertTrue(self.qt.property("contrastMode"))
+            self.assertEqual(self.qt.style().name(), self.qt.property("platformStyle"))
             self.assertFalse(window.styleSheet())
         theme.apply()
-        self.assertTrue(theme.selector.isEnabled())
-        self.assertEqual(theme.selector.currentText(), "Dark")
+        self.assertFalse(self.qt.property("contrastMode"))
+        self.assertTrue(window.styleSheet())
         self.assertLess(window.palette().window().color().lightness(), 128)
-        theme.selector.setCurrentText("System")
+
+    def test_percentage_entry_commits_fractions_and_one_undo_per_edit(self):
+        window, panel = self.open_window(pipeline=ROOT / "examples/pipelines/reference.json")
+        card = window.pipeline_page.stage_cards["exposure-reference"]
+        card.expand.setChecked(True)
+        editor = panel.application.pipeline_service
+        blend = card.parameters["blend"]
+        entry = blend.entry
+        for locale, text, amount in (("en_US", "55.2345", .552345), ("ru_RU", "12,3", .123)):
+            with self.subTest(locale=locale):
+                previous = blend.value()
+                entry.setLocale(QLocale(locale))
+                entry.setFocus()
+                entry.selectAll()
+                QTest.keyClicks(entry, text)
+                self.assertEqual(blend.value(), previous)
+                QTest.keyClick(entry, Qt.Key.Key_Return)
+                self.qt.processEvents()
+                self.assertEqual(entry.text(), text + "%")
+                self.assertGreaterEqual(entry.lineEdit().width(), entry.fontMetrics().horizontalAdvance(entry.text()))
+                self.assertEqual(blend.slider.value(), round(amount * 100))
+                stage = next(s for s in editor.status.definition.stages if s.id == "exposure-reference")
+                self.assertEqual(stage.parameter("blend"), amount)
+                window.pipeline_page.undo.click()
+                self.until(lambda: blend.value() == previous, "one undo did not restore the previous amount")
+
+    def test_compact_workspace_and_inspector_keep_controls_reachable(self):
+        window, panel = self.open_window((self.source,), pipeline=ROOT / "examples/pipelines/reference.json")
+        self.wait_for_scan(panel, 1)
+        window.resize(790, 590)
+        panel.pin.click()
+        panel.filter.setCurrentIndex(panel.filter.findData("pinned"))
+        self.qt.processEvents()
+        for button in panel.thumbnail_size.group.buttons():
+            self.assertGreaterEqual(button.width(), button.sizeHint().width())
+            self.assertTrue(button.visibleRegion().contains(button.rect().center()))
+        QTest.mouseClick(panel.thumbnail_size.group.button(0), Qt.MouseButton.LeftButton)
+        self.assertEqual(panel.images.iconSize().width(), 80)
+        card = window.pipeline_page.stage_cards["exposure-reference"]
+        card.expand.setChecked(True)
+        self.qt.processEvents()
+        self.assertEqual(window.pipeline_page.scroll.horizontalScrollBar().maximum(), 0)
+        card.preview.click()
+        dialog = panel._stage_preview
+        view = dialog.comparison
+        self.until(lambda: view.controls.isEnabled(), "no stage preview")
+        dialog.resize(736, 540)
+        self.qt.processEvents()
+        self.assertTrue(dialog.settings_toggle.isVisible())
+        self.assertEqual(dialog.settings_scroll.horizontalScrollBar().maximum(), 0)
+        initial = view.after.height()
+        dialog.settings_toggle.click()
+        self.until(lambda: view.after.height() > initial, "collapsing settings did not make room for the photos")
+        self.assertTrue(dialog.settings_scroll.isHidden())
+        QTest.mouseClick(view.mode.group.button(1), Qt.MouseButton.LeftButton)
+        self.assertTrue(view.source_pane.isHidden())
+        self.assertTrue(view.after.isVisible())
+        overlay = view.mode.group.button(1)
+        overlay.setFocus()
+        QTest.keyClick(overlay, Qt.Key.Key_Left)
+        self.assertEqual(view.mode.currentIndex(), view.SIDE_BY_SIDE)
+        overlay.setFocus()
+        QTest.keyClick(overlay, Qt.Key.Key_Return)
+        self.assertEqual(view.mode.currentIndex(), view.OVERLAY)
+        dialog.resize(1180, 740)
+        self.qt.processEvents()
+        self.assertTrue(dialog.settings_toggle.isHidden())
+        self.assertTrue(dialog.settings_scroll.isVisible())
+        self.assertTrue(dialog.apply.isVisible())
+        QTest.mouseClick(dialog.preview_mode.group.button(2), Qt.MouseButton.LeftButton, pos=QPoint(8, 8))
+        self.until(lambda: dialog._future is None, "difference preview did not finish")
+        self.assertEqual(dialog.preview_mode.currentText(), "Pixel difference")
+        self.assertFalse(dialog.apply.isEnabled())
+        dialog.close()
 
     def test_settings_save_cancel_card_recovery_and_disk_recheck(self):
         window, panel = self.open_window((self.source,))
@@ -1252,6 +1324,26 @@ class DesktopBatchTests(unittest.TestCase):
                     self.assertAlmostEqual(height / tile.devicePixelRatio(), h, delta=1)
                 self.assertIs(grid.currentItem(), item)
             self.assertEqual(reads.call_count, 2)
+
+    def test_portrait_contact_sheet_uses_narrow_cells_and_accepts_a_rotated_photo(self):
+        portrait = self.source / "portrait.png"
+        rotated = self.source / "rotated.jpg"
+        with Image.new("RGB", (400, 800), "#ab4567") as frame:
+            frame.save(portrait)
+            orientation = Image.Exif()
+            orientation[274] = 6
+            frame.save(rotated, exif=orientation)
+        _, panel = self.open_window((portrait,))
+        self.wait_for_scan(panel, 1)
+        grid = panel.images
+        self.until(lambda: not grid._pending and grid._future is None, "portrait thumbnail not shown")
+        self.assertLess(grid.gridSize().width(), grid.iconSize().width())
+        self.assertGreater(grid.gridSize().width(), grid.iconSize().width() // 2)
+        panel._set_sources((portrait, rotated))
+        self.wait_for_scan(panel, 2)
+        self.until(lambda: not grid._pending and grid._future is None, "rotated thumbnail not shown")
+        self.assertEqual(grid.item(1).icon().availableSizes()[0].toTuple(), (320, 160))
+        self.assertGreaterEqual(grid.gridSize().width(), grid.iconSize().width())
 
     def test_small_thumbnail_badge_leaves_checkbox_clear_with_large_text(self):
         _, panel = self.open_window((self.source,))

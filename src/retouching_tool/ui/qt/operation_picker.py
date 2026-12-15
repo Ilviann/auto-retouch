@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 
 from ...pipeline.definition import MaskTargetParameter
 from ...pipeline.image_state import EXPOSED_SKIN, FACE_REGIONS, FACIAL_FEATURES, PERSON_FOREGROUND
+from .controls import dialog_heading
 
 
 CONTEXT_NAMES = {
@@ -70,7 +71,9 @@ class OperationChoice(QPushButton):
         if descriptor.description:
             details.insert(0, ("Effect", descriptor.description))
         for row, (caption, value) in enumerate(details, 1):
-            grid.addWidget(self._label(caption), row, 0, Qt.AlignmentFlag.AlignTop)
+            label = self._label(caption)
+            label.setObjectName("operationLabel")
+            grid.addWidget(label, row, 0, Qt.AlignmentFlag.AlignTop)
             grid.addWidget(self._label(value), row, 1, 1, 2)
         self.setAccessibleDescription("\n".join(f"{caption}: {value}" for caption, value in details))
 
@@ -95,7 +98,7 @@ class OperationPicker(QDialog):
         layout = QVBoxLayout(self)
         search = QLineEdit(placeholderText="Search by operation name…", accessibleName="Search by operation name")
         search.setClearButtonEnabled(True)
-        layout.addWidget(search)
+        layout.addLayout(dialog_heading("add", "Add operation", search))
         self.scroll = QScrollArea(widgetResizable=True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         content = QWidget()
@@ -112,12 +115,6 @@ class OperationPicker(QDialog):
         self.no_matches = QLabel("No matching operations.", alignment=Qt.AlignmentFlag.AlignCenter)
         cards.addWidget(self.no_matches)
         cards.addStretch()
-        content.setStyleSheet("""
-            QPushButton { background: palette(base); border: 1px solid palette(mid); border-radius: 6px; }
-            QPushButton:hover { background: palette(alternate-base); border-color: palette(highlight); }
-            QPushButton:focus { border: 2px solid palette(highlight); }
-            QLabel { color: palette(text); background: transparent; }
-        """)
         self.scroll.setWidget(content)
         layout.addWidget(self.scroll)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)

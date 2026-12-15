@@ -5,12 +5,14 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton,
-    QScrollArea, QVBoxLayout, QWidget,
+    QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton,
+    QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from ...errors import RetouchingError
+from .controls import icon_button, title
 from .editor_task import editor_command
+from .icons import icon
 from .operation_picker import OperationPicker
 from .stage_card import StageCard
 
@@ -23,13 +25,13 @@ class PresetPicker(QComboBox):
         super().showPopup()
 
 
-class PipelinePanel(QWidget):
+class PipelinePanel(QFrame):
     changed = Signal()
     models_requested = Signal()
     preview_requested = Signal(str, bool)
 
     def __init__(self, snapshot, service):
-        super().__init__()
+        super().__init__(objectName="pipeline")
         self.snapshot = snapshot
         self.config = snapshot
         self.service = service
@@ -45,6 +47,7 @@ class PipelinePanel(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
         self.details = QPlainTextEdit()
         self.details.setObjectName("startupDetails")
         self.details.setReadOnly(True)
@@ -54,63 +57,69 @@ class PipelinePanel(QWidget):
             layout.addWidget(self.details)
             return
 
+        self.setMinimumWidth(346)
+        head = QFrame(objectName="pipelineHead")
+        tools = QVBoxLayout(head)
+        tools.setContentsMargins(14, 11, 12, 12)
+        tools.setSpacing(9)
         files = QHBoxLayout()
-        new_file = QPushButton("New", objectName="newPipeline", accessibleName="New pipeline")
-        new_file.clicked.connect(self._new_pipeline)
-        files.addWidget(new_file)
-        open_file = QPushButton("Open JSON…", objectName="openPipeline")
-        open_file.clicked.connect(self._open)
-        files.addWidget(open_file)
-        save_file = QPushButton("Save JSON…", objectName="savePipeline")
-        save_file.clicked.connect(self._save)
-        files.addWidget(save_file)
-        details_toggle = QPushButton("Details", checkable=True, accessibleName="Session details")
+        files.setSpacing(3)
+        files.addWidget(title("Pipeline"), 1)
+        for glyph, label, name, action in (
+                ("new", "New pipeline", "newPipeline", self._new_pipeline),
+                ("folder", "Open JSON…", "openPipeline", self._open),
+                ("save", "Save JSON…", "savePipeline", self._save)):
+            files.addWidget(icon_button(glyph, label, name, action))
+        files.addSpacing(6)
+        self.undo = icon_button("undo", "Undo pipeline edit (Ctrl+Z)", "undoEdit")
+        self.redo = icon_button("redo", "Redo pipeline edit (Ctrl+Y)", "redoEdit")
+        for button, key, action in ((self.undo, "Ctrl+Z", service.undo), (self.redo, "Ctrl+Y", service.redo)):
+            button.clicked.connect(lambda _, cmd=action: self._command(cmd))
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.activated.connect(button.click)
+            files.addWidget(button)
+        details_toggle = icon_button("about", "Session details", "sessionDetails")
+        details_toggle.setCheckable(True)
         details_toggle.toggled.connect(self.details.setVisible)
-        files.addStretch()
         files.addWidget(details_toggle)
-        layout.addLayout(files)
-        layout.addWidget(self.details)
+        tools.addLayout(files)
+        tools.addWidget(self.details)
         self.details.hide()
         alerts = [notice for notice in snapshot.notices if not notice.startswith("Default folders were used")]
         if alerts:
-            notices = QLabel("\n".join(alerts), objectName="startupNotices", wordWrap=True)
-            notices.setTextFormat(Qt.TextFormat.PlainText)
-            layout.addWidget(notices)
+            notices = QLabel("\n".join(alerts), objectName="startupNotices", wordWrap=True,
+                             textFormat=Qt.TextFormat.PlainText)
+            tools.addWidget(notices)
 
         preset_row = QHBoxLayout()
         self.preset_label = QLabel("Preset")
         self.presets = PresetPicker(objectName="presetPicker", accessibleName="Pipeline preset")
+        self.presets.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.presets.currentTextChanged.connect(self.presets.setToolTip)
         self.preset_label.setBuddy(self.presets)
         self.presets.opening.connect(self._refresh_presets)
         self.presets.activated.connect(self._select_preset)
         preset_row.addWidget(self.preset_label)
         preset_row.addWidget(self.presets, 1)
-        layout.addLayout(preset_row)
-
-        add = QPushButton("Add operation", objectName="addOperation")
+        add = QPushButton(icon("add"), "Add operation", objectName="addOperation")
         add.clicked.connect(self._choose_operation)
         add.setEnabled(bool(service.registry.descriptors()))
-        tools = QHBoxLayout()
-        tools.addWidget(add)
-        tools.addStretch()
-        self.undo = QPushButton("Undo", objectName="undoEdit", toolTip="Undo pipeline edit (Ctrl+Z)")
-        self.redo = QPushButton("Redo", objectName="redoEdit", toolTip="Redo pipeline edit (Ctrl+Y)")
-        for button, key, action in ((self.undo, "Ctrl+Z", service.undo), (self.redo, "Ctrl+Y", service.redo)):
-            button.clicked.connect(lambda _, cmd=action: self._command(cmd))
-            shortcut = QShortcut(QKeySequence(key), self)
-            shortcut.activated.connect(button.click)
-            tools.addWidget(button)
-        layout.addLayout(tools)
+        preset_row.addWidget(add)
+        tools.addLayout(preset_row)
 
         self.message = QLabel(objectName="pipelineCommandError", wordWrap=True)
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.hide()
-        layout.addWidget(self.message)
+        tools.addWidget(self.message)
+        layout.addWidget(head)
         self.scroll = QScrollArea(widgetResizable=True, objectName="pipelineScroll")
         card_content = QWidget()
         self.cards = QVBoxLayout(card_content)
-        self.cards.setContentsMargins(1, 1, 1, 1)
-        self.empty = QLabel("No operations added.")
+        self.cards.setContentsMargins(0, 0, 0, 0)
+        self.cards.setSpacing(0)
+        self.empty = QLabel("No operations added.\nChoose a preset or add an operation.",
+                            objectName="hint", alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
+        self.empty.setContentsMargins(16, 36, 16, 16)
         self.cards.addWidget(self.empty)
         self.cards.addStretch()
         self.scroll.setWidget(card_content)
@@ -155,7 +164,9 @@ class PipelinePanel(QWidget):
     def _sync_preset(self):
         index = self.presets.findData(str(self.service.preset_path), flags=Qt.MatchFlag.MatchFixedString)
         self.presets.setCurrentIndex(index)
-        self.preset_label.setText("Preset (unsaved)" if self.service.has_unsaved_changes else "Preset")
+        changed = self.service.has_unsaved_changes
+        self.preset_label.setText("Preset *" if changed else "Preset")
+        self.preset_label.setToolTip("Unsaved pipeline changes" if changed else "Pipeline preset")
 
     def _select_preset(self, index):
         path = self.presets.itemData(index)

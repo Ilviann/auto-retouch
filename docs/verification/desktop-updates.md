@@ -44,13 +44,51 @@ photographer-owned presets were left unchanged.
 | Outcomes | Real subprocess runs, both schedules, progress, pause, recovery, cancellation and diagnostic overflow. A mixed-result run separated warnings and failures, preserved report access and selected only failures before fresh preflight. Cause groups count each image once and row details use the selected photo’s message. |
 | Verified export | Open the source and actual output using the saved receipt. Covered JPEG, JPEG XL, PNG, TIFF and BMP. A modified export was rejected. |
 
+### Dark-only workspace and previews
+
+On 16 December 2026 the single dark workspace superseded the theme picker.
+The Windows frame stays native. Qt Fusion draws the controls, with the
+platform style restored for high contrast. Earlier `appearance` values
+remain in local state and no longer select the palette. The same PySide6
+adapter draws the contact sheet, stage controls, comparisons and dialogs.
+
+Focused checks used Python 3.14.7, PySide6 Essentials 6.12.0 and Qt 6.12.0
+on Windows with Qt's offscreen platform. All 60 tests passed.
+
+| Check | Passed | Coverage |
+| --- | ---: | --- |
+| `test_desktop_batch` | 46 | Dark fields after restart, simulated high contrast, localized percentage edits and undo, responsive controls, photo choices, previews and worker integration |
+| `test_qt_integration` | 10 | Operation catalog, cards, dependencies, display modes, JSON commands and restart |
+| `test_models -k desktop` | 2 | Model dialogs, local test streams, progress, cancellation and recheck |
+| `test_foundation -k boundary` | 2 | Static imports and a fresh interpreter with Qt blocked |
+
+Ten of the desktop checks also passed at each of 125% and 150% Qt scaling,
+including physical 100% inspection, overlay, zoom, keyboard selection, compact
+layouts, portrait and mixed thumbnails, the large-text checkbox, draft updates,
+restart and contrast switching. Captures used synthetic photo fixtures.
+Visual checks covered the empty and populated workspace, export controls,
+individual cards, both preview layouts, Levels, Settings, Diagnostics, review
+notes, the operation and model lists, and batch progress. The workspace was
+checked from 790 × 591 through 1712 × 1004 logical pixels. The stage inspector
+moved below the comparison at 736 × 511 and returned to the right at desktop
+widths. A clipping warning fits in the footer without changing the tested
+comparison geometry during live and manual refresh.
+
+A separate 1024 × 640 offscreen run exercised 500 generated 600 × 900 JPEGs.
+All 500 thumbnails loaded with one read per file and zero failures. Scrolling,
+filtering by pin and cycling all three sizes three times kept the same cached
+icons, selection, pin and exclusion. This was a UI and cache check. Native
+Windows frame colors, actual Windows high contrast and portrait quality
+remain outside these checks. No setup or backend changes were made.
+
 ### Dark theme and thumbnail sizes
 
 On 16 December 2026 the Windows 11 Qt style reproduced pale numeric fields
 and tool buttons with Windows set to Light and Auto ReTouch set to Dark.
-The app now sets Qt’s color scheme as well as its palette. System and high
-contrast release the override. Older Windows widget styles use Qt Fusion in
-Dark mode because they still painted light controls with the dark scheme.
+At that point the app set Qt’s color scheme as well as its palette. System
+and high contrast released the override. Older Windows widget styles used
+Qt Fusion in Dark mode because they still painted light controls with the
+dark scheme.
 
 Checked the rendered workspace, photo and stage previews, Settings, Diagnostics,
 review notes, model list, operation picker and progress dialog with synthetic

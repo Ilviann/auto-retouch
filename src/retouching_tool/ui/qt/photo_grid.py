@@ -1,8 +1,9 @@
 """In-memory thumbnails for the current scan, with one background decode at a time."""
 
 from concurrent.futures import ThreadPoolExecutor
+from math import ceil
 
-from PySide6.QtCore import QRect, QSignalBlocker, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRect, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QColorSpace, QIcon, QImage, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QListView, QListWidget, QListWidgetItem, QMenu, QStyle,
                                QStyledItemDelegate, QStyleOptionButton)
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QListView, QList
 from ...application.curation import Choice, Review
 from ...application.preview import THUMBNAIL_SIZE
 from ...errors import RetouchingError
+from .icons import icon
 
 
 SRGB = QColorSpace(QColorSpace.NamedColorSpace.SRgb)
@@ -27,6 +29,10 @@ def pixmap(display):
 
 
 class PhotoTile(QStyledItemDelegate):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.badge_icons = {key: icon(key, QPalette.ColorRole.Text) for key in ("pin", "note")}
+
     def sizeHint(self, option, index):
         return self.parent().gridSize()
 
@@ -42,27 +48,44 @@ class PhotoTile(QStyledItemDelegate):
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         painter.save()
         painter.setClipRect(rect)
+        contrast = QApplication.instance().property("contrastMode")
         painter.fillRect(rect, palette.base())
         area = rect.adjusted(3, 3, -3, -option.fontMetrics.height() - 9)
-        neutral = QColor("#353535") if palette.base().color().lightness() < 128 else QColor("#e6e6e6")
-        painter.fillRect(area, palette.base() if QApplication.instance().property("contrastMode") else neutral)
-        icon = index.data(Qt.ItemDataRole.DecorationRole)
-        if icon:
-            icon.paint(painter, area, Qt.AlignmentFlag.AlignCenter)
+        photo = index.data(Qt.ItemDataRole.DecorationRole)
+        if photo:
+            photo.paint(painter, area, Qt.AlignmentFlag.AlignCenter)
         if selected:
             painter.setPen(QPen(accent, 3))
-            painter.drawRect(rect.adjusted(1, 1, -2, -2))
+            painter.drawRect(area.adjusted(-2, -2, 1, 1))
         if option.state & QStyle.StateFlag.State_HasFocus:
             painter.setPen(QPen(palette.text().color(), 1, Qt.PenStyle.DotLine))
-            painter.drawRect(rect.adjusted(3, 3, -4, -4))
-        check = QStyleOptionButton()
+            painter.drawRect(rect.adjusted(0, 0, -1, -1))
+
         check_area = self.check_rect(option.rect)
-        check.palette = palette
-        enabled = index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked.value
-        check.state = QStyle.StateFlag.State_Enabled | (QStyle.StateFlag.State_On if enabled else QStyle.StateFlag.State_Off)
-        painter.fillRect(check_area, palette.base())
-        check.rect = check_area.adjusted(3, 3, -3, -3)
-        grid.style().drawPrimitive(QStyle.PrimitiveElement.PE_IndicatorCheckBox, check, painter, grid)
+        checked = index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked.value
+        if contrast:
+            check = QStyleOptionButton()
+            check.palette = palette
+            check.state = QStyle.StateFlag.State_Enabled | (QStyle.StateFlag.State_On if checked
+                                                           else QStyle.StateFlag.State_Off)
+            painter.fillRect(check_area, palette.base())
+            check.rect = check_area.adjusted(3, 3, -3, -3)
+            grid.style().drawPrimitive(QStyle.PrimitiveElement.PE_IndicatorCheckBox, check, painter, grid)
+        else:
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.translate(check_area.topLeft())
+            painter.setPen(QColor(0, 0, 0, 85) if checked else QColor("#e6e8ed"))
+            painter.setBrush(accent if checked else QColor(22, 23, 24, 180))
+            painter.drawRoundedRect(QRectF(2.5, 2.5, 17, 17), 3, 3)
+            if checked:
+                pen = QPen(palette.highlightedText().color(), 2)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                painter.setPen(pen)
+                painter.drawLine(QPointF(6.5, 11), QPointF(10, 14.5))
+                painter.drawLine(QPointF(10, 14.5), QPointF(16, 8))
+            painter.restore()
+
         row = index.row()
         badges = []
         if row in grid.conflicts:
@@ -70,35 +93,40 @@ class PhotoTile(QStyledItemDelegate):
         elif row in grid.unreadable:
             badges.append("Error")
         if row in grid.pinned:
-            badges.append("Pinned")
+            badges.append("pin")
         if row in grid.reviews:
-            badges.append("Note")
+            badges.append("note")
         if badges:
-            self._paint_badges(painter, option, area, check_area, badges)
-        painter.setPen(palette.text().color())
-        caption = option.fontMetrics.elidedText(index.data(), Qt.TextElideMode.ElideMiddle, rect.width() - 12)
-        painter.drawText(QRect(rect.left(), area.bottom(), rect.width(), rect.bottom() - area.bottom() - 1),
-                         Qt.AlignmentFlag.AlignCenter, caption)
+            self._paint_badges(painter, option, area, check_area, badges, contrast)
+        painter.setPen(accent if selected and not contrast else palette.text().color())
+        caption = option.fontMetrics.elidedText(index.data(), Qt.TextElideMode.ElideMiddle, area.width())
+        painter.drawText(QRect(area.left(), area.bottom() + 2, area.width(), rect.bottom() - area.bottom() - 2),
+                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, caption)
         painter.restore()
 
-    @staticmethod
-    def _paint_badges(painter, option, area, check_area, badges):
-        # Keep the whole stack beside the checkbox, even at Small with large UI fonts.
-        space = area.adjusted(0, 2, -2, -2)
+    def _paint_badges(self, painter, option, area, check_area, badges, contrast):
+        space = area.adjusted(0, 3, -3, -3)
         space.setLeft(check_area.right() + 2)
-        widths = [option.fontMetrics.horizontalAdvance(badge) + 10 for badge in badges]
-        height = option.fontMetrics.height() + 3
-        scale = min(1, space.width() / max(widths), space.height() / (len(badges) * (height + 2) - 2))
-        painter.save()
-        painter.translate(space.right() + 1, space.top())
-        painter.scale(scale, scale)
-        for i, (badge, width) in enumerate(zip(badges, widths)):
-            rect = QRect(-width, i * (height + 2), width, height)
-            warning = badge in ("Conflict", "Error")
-            painter.fillRect(rect, QColor("#942b35") if warning else option.palette.highlight())
-            painter.setPen(QColor("white") if warning else option.palette.highlightedText().color())
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, badge)
-        painter.restore()
+        y = space.top()
+        for badge in badges:
+            if badge in ("pin", "note"):
+                box = QRect(space.right() - 21, y, 22, 22)
+                painter.fillRect(box, option.palette.base() if contrast else QColor(18, 19, 20, 180))
+                self.badge_icons[badge].paint(painter, box.adjusted(2, 2, -2, -2))
+                y += 24
+            else:
+                width = option.fontMetrics.horizontalAdvance(badge) + 10
+                height = option.fontMetrics.height() + 3
+                scale = min(1, space.width() / width, (space.height() - 48) / height)
+                painter.save()
+                painter.translate(space.right() + 1, y)
+                painter.scale(scale, scale)
+                box = QRect(-width, 0, width, height)
+                painter.fillRect(box, option.palette.highlight() if contrast else QColor("#942b35"))
+                painter.setPen(option.palette.highlightedText().color() if contrast else Qt.GlobalColor.white)
+                painter.drawText(box, Qt.AlignmentFlag.AlignCenter, badge)
+                painter.restore()
+                y += ceil(height * scale) + 2
 
     def editorEvent(self, event, model, option, index):
         # The grid handles only the anchored indicator and keyboard toggles.
@@ -135,9 +163,11 @@ class PhotoGrid(QListWidget):
         self.setItemDelegate(PhotoTile(self))
         self.setAcceptDrops(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
+        self._aspect = 1.
         self.set_thumbnail_size(1)
         self.setMinimumHeight(140)
         self.setAccessibleName("Source photos. Double-click or press Enter to preview. Check photos to include them in the batch.")
+        self._empty_icon = icon("photos", QPalette.ColorRole.PlaceholderText)
         self._placeholder = self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
         self._warning = self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning)
         self._index = None
@@ -151,13 +181,18 @@ class PhotoGrid(QListWidget):
 
     def set_thumbnail_size(self, size):
         _, edge = THUMBNAIL_SIZES[size]
-        # Leave the tile borders and filename outside the square image area.
-        self.setGridSize(QSize(edge + 10, edge + self.fontMetrics().height() + 16))
         self.setIconSize(QSize(edge, edge))
-        self.doItemsLayout()
+        self._size_cells()
         if self.currentItem() and not self.currentItem().isHidden():
             self.scrollToItem(self.currentItem())
         self._prioritize()
+
+    def _size_cells(self):
+        # Portrait-only folders can fit more columns without cropping or reducing the longest side.
+        edge = self.iconSize().width()
+        width = max(80, ceil(self._aspect * edge))
+        self.setGridSize(QSize(width + 10, edge + self.fontMetrics().height() + 16))
+        self.doItemsLayout()
 
     def _prioritize(self):
         if not self._pending:
@@ -290,14 +325,31 @@ class PhotoGrid(QListWidget):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if not self._visible:
-            painter = QPainter(self.viewport())
-            painter.setPen(self.palette().color(QPalette.ColorRole.Text))
-            text = ("No photos match this filter" if self.count() else
-                    "Drop a folder or photos here\n\nDouble-click or press Enter to preview a photo")
-            painter.drawText(self.viewport().rect().adjusted(10, 10, -10, -10),
-                             Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, text)
-            painter.end()
+        if self._visible:
+            return
+        with QPainter(self.viewport()) as painter:
+            rect = self.viewport().rect().adjusted(10, 8, -10, -8)
+            flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
+            painter.setPen(self.palette().text().color())
+            if self.count():
+                painter.drawText(rect, flags, "No photos match this filter")
+                return
+            size = 38
+            top = rect.center().y() - (size + 2 * self.fontMetrics().height() + 24) // 2
+            self._empty_icon.paint(painter, QRect(rect.center().x() - size // 2, top, size, size))
+            painter.save()
+            font = self.font()
+            font.setBold(True)
+            painter.setFont(font)
+            rect.setTop(top + size + 12)
+            rect.setHeight(self.fontMetrics().height() + 2)
+            painter.drawText(rect, flags, "Drop a folder or photos here")
+            painter.restore()
+            rect.moveTop(rect.bottom() + 7)
+            rect.setBottom(self.viewport().height() - 3)
+            painter.setPen(self.palette().placeholderText().color())
+            painter.drawText(rect, Qt.AlignmentFlag.AlignHCenter | Qt.TextFlag.TextWordWrap,
+                             "Double-click a photo or press Enter to preview it.")
 
     def publish_histogram(self):
         selected = self.selectedItems()
@@ -338,6 +390,9 @@ class PhotoGrid(QListWidget):
                         item.setForeground(QColor("#451324"))
                         details += f"\nDuplicate source name: {image.path.stem}"
                     item.setToolTip(f"{image.path}\n{details}" + ("" if image.issue else "\nDouble-click to preview"))
+            headers = (img.header for img in index.images if img.header) if index is not None else ()
+            self._aspect = min(1., max((h.width / h.height for h in headers), default=1.))
+            self._size_cells()
             if self.count():
                 self.setCurrentRow(restored.current if restored else 0)
             self.filter_rows("all")
@@ -369,6 +424,10 @@ class PhotoGrid(QListWidget):
             else:
                 if item is not None:
                     with QSignalBlocker(self):
+                        # A rotated EXIF frame can be wider than its stored header indicates.
+                        if self._aspect < 1 and display.width > ceil(self._aspect * display.height):
+                            self._aspect = 1.
+                            self._size_cells()
                         item.setIcon(self._thumbnail_icon(display))
                         item.setData(self._histogram_role, display.histogram)
                     if item.isSelected():

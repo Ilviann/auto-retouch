@@ -10,6 +10,8 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog
 
 from ...config import FolderSettings, LoggingSettings, ScalingSettings, LOG_LEVELS, LOG_LIMITS
 from ...errors import RetouchingError
+from .controls import dialog_heading, primary
+from .icons import icon
 from .stage_card import ScalingControl
 
 
@@ -32,7 +34,9 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 0, 0, 0)
         config = application.config
+        layout.addLayout(dialog_heading("settings", "Configuration"))
         location = QFormLayout()
+        location.setHorizontalSpacing(16)
         location.addRow("Configuration file", _label(str(config.file)))
         if config.using_defaults:
             location.addRow("", _label("Save creates this file."))
@@ -48,13 +52,15 @@ class SettingsDialog(QDialog):
         for index, (name, title) in enumerate(paths):
             field = QLineEdit(getattr(config.folders, name), accessibleName=title)
             self.fields[name] = field
-            browse = QPushButton("Browse…", accessibleName=f"Browse for {title.lower()}")
+            browse = QPushButton(icon("folder"), "Browse…", accessibleName=f"Browse for {title.lower()}")
             browse.clicked.connect(partial(self._browse, name))
             row = 2 * index
             folders.addWidget(QLabel(title), row, 0)
             folders.addWidget(field, row, 1)
             folders.addWidget(browse, row, 2)
-            folders.addWidget(_label(f"In use: {getattr(config, name)}"), row + 1, 1, 1, 2)
+            current = _label(f"In use: {getattr(config, name)}")
+            current.setObjectName("hint")
+            folders.addWidget(current, row + 1, 1, 1, 2)
         layout.addWidget(self.folder_group)
 
         self.scaling_group = QGroupBox("Image scaling")
@@ -87,6 +93,7 @@ class SettingsDialog(QDialog):
         self.message = _label("")
         outer.addWidget(self.message)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        primary(self.buttons.button(QDialogButtonBox.StandardButton.Save), "save")
         self.buttons.accepted.connect(self._save)
         self.buttons.rejected.connect(self.reject)
         outer.addWidget(self.buttons)

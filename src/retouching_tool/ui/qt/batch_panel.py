@@ -12,7 +12,7 @@ from uuid import uuid4
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPainter, QPalette
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGroupBox,
-                              QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit,
+                              QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QSizePolicy,
                               QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter,
                               QStyle, QStyleOptionFrame, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -21,9 +21,11 @@ from ...application.curation import PhotoSelection, comparison_label, review_rep
 from ...errors import ResizeApprovalRequired, RetouchingError
 from ...imaging.source import SOURCE_EXTENSIONS
 from ...imaging.export_settings import FORMATS, BmpSettings, JpegSettings, JxlSettings, PngSettings, TiffSettings, encode_settings
+from .controls import Choices, ToolRow, icon_button, primary, title
+from .icons import IconLabel, icon
 from .photo_grid import THUMBNAIL_SIZES, PhotoGrid
 from .photo_review import PhotoReview
-from .picture_window import PictureComparison, PictureWindow
+from .picture_window import PictureComparison, PictureWindow, preview_footer
 from .stage_preview_window import StagePreviewWindow, confirm_resize
 from .window_size import WindowSize
 
@@ -55,6 +57,7 @@ def _result_table():
     headers = ("Source photo", "Result", "Attempts", "Warnings", "Stages")
     table = QTableWidget(0, len(headers), objectName="jobImages")
     table.setHorizontalHeaderLabels(headers)
+    table.setAlternatingRowColors(True)
     table.verticalHeader().hide()
     table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
     table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -202,9 +205,10 @@ class BatchPanel(QWidget):
 
         workspace = QVBoxLayout(self)
         workspace.setContentsMargins(0, 0, 0, 0)
+        workspace.setSpacing(0)
         workspace.addWidget(self._build_folders())
         splitter = QSplitter()
-        splitter.setHandleWidth(10)
+        splitter.setHandleWidth(4)
         splitter.setChildrenCollapsible(False)
         splitter.addWidget(pipeline)
         self.setup_scroll = QScrollArea(widgetResizable=True)
@@ -214,14 +218,24 @@ class BatchPanel(QWidget):
         splitter.addWidget(self.setup_scroll)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([374, 806])
+        splitter.setSizes([392, 788])
         workspace.addWidget(splitter, 1)
         self.readiness = _label("batchReadiness")
+        self.readiness.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.ready_mark = IconLabel("ready", 21)
         self.choose_preset = _button("Choose a preset…", "choosePreset", pipeline.presets.showPopup)
         self.start = _button("Start processing", "startBatch", self._create)
-        footer = _row(self.readiness, self.choose_preset, self.start)
-        footer.setStretch(0, 1)
-        workspace.addLayout(footer)
+        primary(self.start, "play")
+        bar = QFrame(objectName="batchFooter")
+        footer = QHBoxLayout(bar)
+        footer.setContentsMargins(15, 10, 15, 10)
+        footer.setSpacing(10)
+        footer.addWidget(self.ready_mark)
+        footer.addWidget(self.readiness, 1)
+        footer.addWidget(self.choose_preset)
+        footer.addWidget(self.export_toggle)
+        footer.addWidget(self.start)
+        workspace.addWidget(bar)
         self._restore_preferences()
         self.images.currentRowChanged.connect(self._choices_changed)
         self.images.verticalScrollBar().valueChanged.connect(self._choices_changed)
@@ -251,14 +265,15 @@ class BatchPanel(QWidget):
             self._scan()
 
     def _build_folders(self):
-        self.folders = QWidget()
+        self.folders = QFrame(objectName="folders")
         outer = QVBoxLayout(self.folders)
-        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setContentsMargins(14, 9, 14, 9)
         self.source_text = FolderField(readOnly=True, placeholderText="Select a folder or photo files",
                                        accessibleName="Source photos")
         self.source_text.setObjectName("batchSources")
         self._show_sources()
-        self.source_toggle = QPushButton("Change sources…", objectName="toggleSources", checkable=True)
+        self.source_toggle = QPushButton(icon("folder"), "Source", objectName="toggleSources", checkable=True,
+                                         flat=True, accessibleName="Change sources", toolTip="Change sources…")
         self.destination = FolderField(placeholderText="Enter a destination or choose a folder",
                                        accessibleName="Output folder")
         self.destination.setObjectName("batchDestination")
@@ -267,10 +282,14 @@ class BatchPanel(QWidget):
             (text + "\n" if text else "") + "Missing folders will be created when processing starts."))
         self.subfolder = _button("Use Exports", "sourceSubfolder", self._use_subfolder)
         self.subfolder.setAccessibleName("Use an Exports subfolder in the source folder")
-        row = _row(QLabel("Source"), self.source_text, self.source_toggle, QLabel("Output"), self.destination,
-                   self.subfolder, _button("Browse…", "chooseDestination", self._choose_destination))
+        browse = icon_button("folder", "Choose output folder…", "chooseDestination", self._choose_destination)
+        self.scan = _button("Rescan source folder", "scanSources", self._scan)
+        self.scan.setIcon(icon("refresh"))
+        row = _row(self.source_toggle, self.source_text, QLabel("Output"), self.destination,
+                   browse, self.subfolder)
         row.setStretch(1, 1)
-        row.setStretch(4, 1)
+        row.setStretch(3, 1)
+        row.insertSpacing(2, 12)
         outer.addLayout(row)
         self.source_options = QWidget()
         options = QHBoxLayout(self.source_options)
@@ -278,14 +297,13 @@ class BatchPanel(QWidget):
         options.addWidget(_button("Choose folder…", "chooseSourceFolder", self._choose_folder))
         options.addWidget(_button("Choose photos…", "chooseSourceFiles", self._choose_files))
         self.recursive = QCheckBox("Include subfolders", objectName="batchRecursive")
-        self.scan = _button("Rescan source folder", "scanSources", self._scan)
         options.addWidget(self.recursive)
         options.addWidget(self.scan)
         options.addStretch()
         outer.addWidget(self.source_options)
         self.source_toggle.toggled.connect(self.source_options.setVisible)
-        self.source_toggle.toggled.connect(lambda expanded: self.source_toggle.setText(
-            "Hide options" if expanded else "Change sources…"))
+        self.source_toggle.toggled.connect(lambda expanded: self.source_toggle.setToolTip(
+            "Hide source options" if expanded else "Change sources…"))
         self.source_toggle.setChecked(True)
         return self.folders
 
@@ -303,7 +321,7 @@ class BatchPanel(QWidget):
     def _build_setup(self):
         setup = QWidget()
         layout = QVBoxLayout(setup)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(12, 11, 12, 6)
         layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self.source_summary = _label("batchSourceSummary")
         self.check_all = _button("Check all", "checkAllImages", partial(self._check_all, Qt.CheckState.Checked))
@@ -313,21 +331,34 @@ class BatchPanel(QWidget):
                            ("Unreadable", "unreadable"), ("Conflicts", "conflicts"), ("Pinned", "pinned"),
                            ("With notes", "notes")):
             self.filter.addItem(label, key)
-        self.thumbnail_size = QComboBox(objectName="thumbnailSize", accessibleName="Thumbnail size")
-        self.thumbnail_size.addItems([name for name, _ in THUMBNAIL_SIZES])
+        self.thumbnail_size = Choices([name for name, _ in THUMBNAIL_SIZES], objectName="thumbnailSize",
+                                      accessibleName="Thumbnail size")
         self.thumbnail_size.setCurrentIndex(1)
         self.thumbnail_size.setToolTip("Thumbnail size (longest side)\n" +
                                        " · ".join(f"{name} {edge} px" for name, edge in THUMBNAIL_SIZES))
-        self.pin = _button("Pin", "pinPhoto", lambda: self.images.toggle_pin())
+        self.pin = icon_button("pin", "Pin for comparison", "pinPhoto", lambda: self.images.toggle_pin())
+        self.pin.setCheckable(True)
         self.pin.setToolTip("Pin for comparison (P). Pins are independent of batch inclusion.")
-        self.notes = _button("Review…", "reviewPhoto", lambda: self._review(self.images.currentRow()))
+        self.notes = icon_button("note", "Review photo…", "reviewPhoto", lambda: self._review(self.images.currentRow()))
         self.notes.setToolTip("Review notes for this photo (R)")
         self.notes_report = _button("Save notes…", "savePhotoReviews", self._export_notes)
         self.notes_report.setToolTip("Save the pinned list and photographer notes as a local text file")
-        selection = _row(self.filter, self.check_all, self.uncheck_all, self.pin, self.notes)
-        selection.addStretch()
-        selection.addWidget(self.thumbnail_size)
-        layout.addLayout(selection)
+        self.check_all.setFlat(True)
+        self.uncheck_all.setFlat(True)
+        self.notes_report.setFlat(True)
+        self.notes_report.setIcon(icon("save"))
+        heading = QWidget()
+        inclusion = QWidget()
+        heading.setLayout(_row(title("Photos"), self.filter, self.pin, self.notes))
+        inclusion.setLayout(_row(self.check_all, self.uncheck_all))
+        for group in (heading, inclusion):
+            group.layout().setContentsMargins(0, 0, 0, 0)
+            group.layout().setSpacing(6)
+        heading.layout().addStretch()
+        inclusion.layout().addStretch()
+        tools = ToolRow(inclusion, self.thumbnail_size)
+        tools.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        layout.addWidget(ToolRow(heading, tools, objectName="photoTools"))
         self.name_error = QPlainTextEdit(readOnly=True, objectName="sourceNameError")
         self.name_error.setAccessibleName("Duplicate source names")
         self.name_error.setMaximumHeight(84)
@@ -342,13 +373,13 @@ class BatchPanel(QWidget):
         summary.setStretch(0, 1)
         layout.addLayout(summary)
 
-        self.export_toggle = QPushButton(checkable=True, objectName="toggleExportSettings")
+        self.export_toggle = QPushButton(checkable=True, flat=True, objectName="toggleExportSettings")
         self.export_toggle.setAccessibleName("Expand or collapse batch and export settings")
-        layout.addWidget(self.export_toggle)
         self.export = QGroupBox("Batch and export settings")
-        self.export_toggle.toggled.connect(self.export.setVisible)
+        self.export_toggle.toggled.connect(self._toggle_export)
         self.export.hide()
         form = QFormLayout(self.export)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.mode = QComboBox()
         self.mode.setObjectName("batchMode")
         self.mode.addItem("Sequential · one photo at a time", "sequential")
@@ -393,7 +424,7 @@ class BatchPanel(QWidget):
 
         show_options(self.format.currentText())
         self.format.currentTextChanged.connect(show_options)
-        layout.addWidget(self.export)
+        layout.insertWidget(1, self.export)
 
         self.pipeline_summary = _label("batchPipelineSummary")
         self.space = _label("batchSpace")
@@ -408,6 +439,12 @@ class BatchPanel(QWidget):
         self._build_monitor()
         return setup
 
+    def _toggle_export(self, expanded):
+        self.export.setVisible(expanded)
+        self.export_toggle.setIcon(icon("collapse" if expanded else "expand"))
+        self.blocker.setVisible(bool(self._path_warning) and not expanded)
+        self.setup_scroll.verticalScrollBar().setValue(0)
+
     def _build_monitor(self):
         self.monitor = monitor = ProcessingDialog(self, self._confirm_break)
         WindowSize(monitor, "processing", self.application)
@@ -417,9 +454,14 @@ class BatchPanel(QWidget):
         self.resume = _button("Continue", "resumeJob", self._start)
         self.pause = _button("Pause", "pauseJob", partial(self._request, "pause"))
         self.cancel = monitor.break_button
-        self.job_heading = _label("jobHeading")
-        self.job_heading.setStyleSheet("font-weight: 600; font-size: 15px;")
-        self.job_heading.setText("No job selected.")
+        self.refresh.setIcon(icon("refresh"))
+        self.pause.setIcon(icon("pause"))
+        self.cancel.setIcon(icon("stop"))
+        primary(self.resume, "play")
+        self.job_heading = title("No job selected.")
+        self.job_heading.setObjectName("jobHeading")
+        self.job_heading.setWordWrap(True)
+        self.job_heading.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.job_diagnostics = _button("Job diagnostics…", "openJobDiagnostics",
                                        lambda: self.diagnostics_requested.emit(self._job_id))
         self.export_issues = _button("Export warnings and errors…", "exportJobIssues", self._export_issues)
@@ -447,12 +489,16 @@ class BatchPanel(QWidget):
         self.result_filter = "all"
         self.result_buttons = {}
         filters = QHBoxLayout()
-        for key, title in (("all", "All photos"), ("failed", "Failed"), ("warnings", "With warnings")):
-            button = QPushButton(title, checkable=True, autoDefault=False)
+        filters.setSpacing(0)
+        for key, caption, edge in (("all", "All photos", "first"), ("failed", "Failed", "middle"),
+                                   ("warnings", "With warnings", "last")):
+            button = QPushButton(caption, checkable=True, autoDefault=False)
+            button.setProperty("segment", edge)
             button.clicked.connect(lambda _, value=key: self._filter_results(value))
             self.result_buttons[key] = button
             filters.addWidget(button)
         self.result_buttons["all"].setChecked(True)
+        filters.addSpacing(8)
         self.causes = QComboBox(objectName="issueGroups", accessibleName="Filter photos by cause")
         self.causes.setMinimumContentsLength(12)
         self.causes.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -460,6 +506,7 @@ class BatchPanel(QWidget):
         self.causes.currentIndexChanged.connect(self._select_cause)
         self._issue_groups = ()
         filters.addWidget(self.causes, 1)
+        filters.addSpacing(8)
         self.open_destination = _button("Open destination folder", "openDestination", self._open_destination)
         filters.addWidget(self.open_destination)
         layout.addLayout(filters)
@@ -532,11 +579,14 @@ class BatchPanel(QWidget):
     def _show_export(self, preview):
         dialog = QDialog(self.monitor, windowTitle=preview.title, objectName="verifiedExport")
         layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
         comparison = PictureComparison("Source", "Verified export")
         comparison.display(preview)
         layout.addWidget(comparison, 1)
-        layout.addWidget(_button("Back to batch", "backToBatch", dialog.accept),
-                         alignment=Qt.AlignmentFlag.AlignRight)
+        actions = preview_footer(layout)
+        actions.addWidget(comparison.info, 1)
+        actions.addWidget(_button("Back to batch", "backToBatch", dialog.accept))
         dialog.finished.connect(comparison.clear)
         dialog.finished.connect(dialog.deleteLater)
         dialog.resize(970, 680)
@@ -891,7 +941,10 @@ class BatchPanel(QWidget):
 
     def _update_export_summary(self):
         settings = self._export_settings()
-        self.export_toggle.setText(f"{self.mode.currentData().title()} · {settings.description()} · Export settings…")
+        self.export_toggle.setIcon(icon("collapse" if self.export_toggle.isChecked() else "expand"))
+        summary = f"{self.mode.currentData().title()}  ·  {settings.description()}"
+        self.export_toggle.setText(summary)
+        self.export_toggle.setToolTip(f"Export settings…\n{summary}")
 
     def _preferences_changed(self):
         self._update_export_summary()
@@ -1106,6 +1159,7 @@ class BatchPanel(QWidget):
         # The guide is attached after construction so it always uses the current scope.
         self._stage_preview = dialog = StagePreviewWindow(
             self.window(), stage, descriptor, image.path.name, through_stage=through_stage, submit=submit,
+            stage_number=editor.status.stages.index(selected) + 1,
             neutral_settings=neutral if descriptor.neutral_picker else None,
             save=partial(editor.set_parameters, stage_id), photo_id=image.image_id)
         dialog._guide = guide
@@ -1691,7 +1745,8 @@ class BatchPanel(QWidget):
         self.filter.setEnabled(idle)
         self.thumbnail_size.setEnabled(idle)
         row = self.images.currentRow()
-        self.pin.setText("Unpin" if row in self.images.pinned else "Pin")
+        self.pin.setChecked(row in self.images.pinned)
+        self.pin.setToolTip("Unpin (P)" if self.pin.isChecked() else "Pin for comparison (P)")
         self.pin.setEnabled(idle and row >= 0 and row not in self.images.unreadable)
         self.notes.setEnabled(idle and row >= 0)
         self.notes_report.setVisible(bool(self.images.pinned or self.images.reviews))
@@ -1720,7 +1775,9 @@ class BatchPanel(QWidget):
             readiness += " · Output folder will be created on Start"
         enabled_count = sum(stage.stage.enabled for stage in self.application.pipeline_service.status.stages)
         intent = " · Export only · 0 enabled stages" if export_only else f" · {enabled_count} enabled"
-        self.readiness.setText(f"{selected} included · {readiness}{intent}")
+        self.ready_mark.setVisible(bool(self._plan and self._plan.ready and executable))
+        total = len(self._index.images) if self._index else 0
+        self.readiness.setText(f"{readiness}   ·   {selected} of {total} included{intent}")
         image = self._current_image()
         can_view = idle and image is not None and image.header is not None
         if self._picture_window is not None:

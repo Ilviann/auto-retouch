@@ -4,17 +4,19 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QVBoxLayout
 
 from ...application.curation import NOTE_LIMIT, REVIEW_TAGS, Review
+from .controls import dialog_heading, primary
 
 
 class PhotoReview(QDialog):
     def __init__(self, parent, filename, review, comparison):
         super().__init__(parent)
         self.setWindowTitle(f"Review · {filename}")
-        self.resize(430, 460)
+        self.resize(440, 510)
         self.comparison = comparison
         layout = QVBoxLayout(self)
+        layout.addLayout(dialog_heading("note", "Review photo"))
         layout.addWidget(QLabel("Check each person at Fit and 100%. Inspect hands, legs, hairlines, cosmetics, "
-            "glasses and overlapping subjects. Compare nearby shots under the same lighting.", wordWrap=True))
+            "glasses and overlapping subjects. Compare nearby shots under the same lighting.", wordWrap=True, objectName="hint"))
         self.tags = []
         for tag in REVIEW_TAGS:
             check = QCheckBox(tag, checked=tag in review.tags)
@@ -35,6 +37,7 @@ class PhotoReview(QDialog):
         label.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(label)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        primary(self.buttons.button(QDialogButtonBox.StandardButton.Save), "save")
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         self.buttons.addButton("Clear", QDialogButtonBox.ButtonRole.ResetRole).clicked.connect(self._clear)

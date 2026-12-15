@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBo
 
 from ...config import LOG_LEVELS
 from ...diagnostics.history import DiagnosticQuery
+from .controls import dialog_heading, primary
+from .icons import icon
 
 
 class DiagnosticsDialog(QDialog):
@@ -24,6 +26,7 @@ class DiagnosticsDialog(QDialog):
         self.setWindowTitle("Diagnostics")
         self.resize(880, 640)
         layout = QVBoxLayout(self)
+        layout.addLayout(dialog_heading("pulse", "Event history"))
         self.filters = QWidget()
         filters = QGridLayout(self.filters)
         filters.setContentsMargins(0, 0, 0, 0)
@@ -44,6 +47,7 @@ class DiagnosticsDialog(QDialog):
             filters.addWidget(label, row, column)
             filters.addWidget(field, row, column + 1)
         search = QPushButton("Search / Refresh", objectName="refreshDiagnostics", default=True)
+        primary(search, "refresh")
         search.clicked.connect(self._search)
         filters.addWidget(search, 0, 5)
         layout.addWidget(self.filters)
@@ -51,6 +55,7 @@ class DiagnosticsDialog(QDialog):
         splitter = QSplitter(Qt.Orientation.Vertical)
         self.table = QTableWidget(0, 4, objectName="diagnosticEvents")
         self.table.setHorizontalHeaderLabels(("Local time", "Severity", "Event code", "Message"))
+        self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -77,10 +82,10 @@ class DiagnosticsDialog(QDialog):
         self.photo.clicked.connect(lambda: self._reveal(self.show_photo, "The photo is outside the current grid or selected job."))
         self.operation = QPushButton("Show operation", objectName="showDiagnosticOperation")
         self.operation.clicked.connect(lambda: self._reveal(self.show_operation, "The operation is outside the current pipeline."))
-        self.open_folder = QPushButton("Open log folder", objectName="openDiagnosticFolder")
+        self.open_folder = QPushButton(icon("folder"), "Open log folder", objectName="openDiagnosticFolder")
         self.open_folder.setEnabled(False)
         self.open_folder.clicked.connect(self._open_folder)
-        self.export = QPushButton("Export report…", objectName="exportDiagnostics")
+        self.export = QPushButton(icon("save"), "Export report…", objectName="exportDiagnostics")
         self.export.setToolTip("Save a redacted ZIP of available job or session evidence. Search filters only affect the table.")
         self.export.clicked.connect(self._export)
         for button in (self.copy, self.photo, self.operation, self.open_folder, self.export):

@@ -1,15 +1,17 @@
 """Modal stage comparison, including local draft settings and preview scheduling."""
 
 from PySide6.QtCore import Qt, QSignalBlocker, QTimer, Signal
-from PySide6.QtWidgets import (QBoxLayout, QComboBox, QDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
-                               QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout)
+from PySide6.QtWidgets import (QBoxLayout, QDialog, QFormLayout, QFrame, QLabel, QMessageBox, QProgressBar,
+                               QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from ...application.preview import StagePreviewMode
 from ...errors import ResizeApprovalRequired, RetouchingError
 from ...pipeline.definition import BooleanParameter, MaskTargetParameter
 from ...pipeline.image_state import FACE_REGIONS
+from .controls import Choices, primary, title
 from .editor_task import editor_command
-from .picture_window import PhotoActions, PictureComparison, RenderProgressDialog, statistics_text
+from .icons import IconLabel, icon
+from .picture_window import PhotoActions, PictureComparison, RenderProgressDialog, preview_footer, statistics_text
 from .stage_card import ChoiceControl, parameter_control, populate_parameter_form, update_choice_dependents
 
 
@@ -25,15 +27,15 @@ class StagePreviewWindow(QDialog):
     scope_requested = Signal()
 
     def __init__(self, parent, stage, descriptor, filename, *, through_stage, submit, save, neutral_settings=None,
-                 guide=None, photo_id=None):
+                 guide=None, photo_id=None, stage_number=None):
         super().__init__(parent, objectName="stagePreviewWindow")
         self.setWindowModality(Qt.WindowModality.WindowModal)
-        self.setWindowTitle(f"{descriptor.title} · {filename}")
-        self.resize(1050, 720)
+        self.resize(1240, 790)
         self._submit, self._save = submit, save
         self.descriptor = descriptor
         self.stage = stage
         self.through_stage = through_stage
+        self._set_title(filename)
         self._guide = guide
         self.photo_id = photo_id
         self._visited = {}
@@ -55,32 +57,44 @@ class StagePreviewWindow(QDialog):
         self._poll_timer.timeout.connect(self._finish_preview)
 
         layout = QVBoxLayout(self)
-        self.comparison = PictureComparison("Before this stage" if through_stage else "Source", "After this stage")
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
         self.photos = PhotoActions(sample=True)
         self.photos.setVisible(photo_id is not None)
         self.photos.previous.clicked.connect(lambda: self.navigate.emit(-1))
         self.photos.next.clicked.connect(lambda: self.navigate.emit(1))
         self.previous, self.next = self.photos.previous, self.photos.next
-        layout.addWidget(self.photos)
+        self.comparison = PictureComparison("Before this stage" if through_stage else "Source", "After this stage",
+                                            photos=self.photos)
+        layout.addWidget(self.comparison, 1)
+        self.inspector = QFrame(objectName="inspector")
+        self.comparison.workspace.addWidget(self.inspector)
+        panel = QVBoxLayout(self.inspector)
+        panel.setContentsMargins(0, 0, 0, 0)
+        panel.setSpacing(0)
+        self.settings_scroll = QScrollArea(widgetResizable=True, objectName="stageSettingsScroll")
+        self.settings_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        panel.addWidget(self.settings_scroll, 1)
+        settings = QWidget()
+        content = QVBoxLayout(settings)
+        content.setContentsMargins(16, 16, 16, 12)
+        content.setSpacing(10)
+        if stage_number is not None:
+            content.addWidget(QLabel(f"STAGE {stage_number:02d}", objectName="stageNumber"))
+        heading = title(descriptor.title, point_increase=5)
+        heading.setWordWrap(True)
+        content.addWidget(heading)
         self.target = QLabel(objectName="previewTarget", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         self.target.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.target.setVisible(guide is not None)
         self.switch_scope = QPushButton("Preview in pipeline", autoDefault=False)
         self.switch_scope.clicked.connect(self.scope_requested)
         self.switch_scope.hide()
-        target_row = QHBoxLayout()
-        target_row.addWidget(self.target, 1)
-        target_row.addWidget(self.switch_scope)
-        layout.addLayout(target_row)
-        self._workspace = QBoxLayout(QBoxLayout.Direction.LeftToRight)
-        self._workspace.addWidget(self.comparison, 1)
-        layout.addLayout(self._workspace, 1)
-        self.settings_scroll = None
+        content.addWidget(self.target)
+        content.addWidget(self.switch_scope)
         self.settings_toggle = QPushButton("Settings", checkable=True, checked=True, autoDefault=False)
         self.settings_toggle.hide()
-        self.statistics = QLabel(objectName="previewStatistics", wordWrap=True)
-        self.statistics.hide()
-        layout.addWidget(self.statistics)
+        self.settings_toggle.toggled.connect(self.settings_scroll.setVisible)
 
         self._controls = {}
         self.pick_neutral = None
@@ -88,13 +102,11 @@ class StagePreviewWindow(QDialog):
         self._levels_input = None
         self._point_to_pick = ""
         if descriptor.editable_parameters:
-            settings = QGroupBox("Stage settings")
-            self.settings_scroll = QScrollArea(widgetResizable=True, objectName="stageSettingsScroll")
-            self.settings_scroll.setWidget(settings)
-            self.settings_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-            self.settings_toggle.toggled.connect(self.settings_scroll.setVisible)
-            form = QFormLayout(settings)
-            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+            content.addWidget(self._section("Adjustments"))
+            form = QFormLayout()
+            form.setVerticalSpacing(9)
+            content.addLayout(form)
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
             form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
             for parameter in descriptor.editable_parameters:
                 control = parameter_control(parameter)
@@ -131,76 +143,96 @@ class StagePreviewWindow(QDialog):
             if descriptor.changes_pixels:
                 hint = ("Strength changes the operation. " if "strength" in self._controls else "")
                 hint += "Blending mixes its result with the input."
-                form.addRow(QLabel(hint, wordWrap=True))
-            self._workspace.addWidget(self.settings_scroll)
+                form.addRow(QLabel(hint, wordWrap=True, objectName="hint"))
 
-        self.feedback = QLabel(objectName="stagePreviewFeedback", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
-        self.feedback.setMinimumHeight(self.feedback.fontMetrics().height())
-        policy = self.feedback.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        self.feedback.setSizePolicy(policy)
-        self.feedback.hide()
-        layout.addWidget(self.feedback)
+        self.preview_mode = Choices(list(StagePreviewMode), radio=True, accessibleName="Stage preview mode")
+        self.preview_mode.setVisible(descriptor.changes_pixels)
+        self.preview_mode.currentIndexChanged.connect(self.start_preview)
+        if descriptor.changes_pixels:
+            content.addWidget(self._section("Display"))
+        content.addWidget(self.preview_mode)
         self.scope_note = QLabel(wordWrap=True, objectName="draftScope")
         self.scope_note.setText("Apply updates this stage for all included photos." if stage.enabled else
                                 "Apply saves this stage for all included photos. The stage stays off.")
         self.scope_note.setVisible(bool(descriptor.editable_parameters))
-        layout.addWidget(self.scope_note)
-        actions = QHBoxLayout()
+        content.addStretch()
+        content.addWidget(self.scope_note)
+        self.settings_scroll.setWidget(settings)
+        self.draft_actions = QBoxLayout(QBoxLayout.Direction.TopToBottom)
+        self.draft_actions.setSpacing(9)
+        panel.addLayout(self.draft_actions)
         self._has_manual_settings = any(not p.preview_on_change for p in descriptor.editable_parameters)
         self._manual_refresh = self._has_manual_settings
         self.render_dialog = RenderProgressDialog(self)
-        self.live_progress = QProgressBar(self, accessibleName="Automatic preview progress", textVisible=False)
-        self.live_progress.setFixedSize(120, self.live_progress.sizeHint().height())
-        if self._has_manual_settings and not any(p.preview_on_change for p in descriptor.editable_parameters):
-            self.live_progress.hide()
-        actions.addWidget(self.live_progress)
-        self.status = QLabel()
-        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        actions.addWidget(self.status, 1)
-        actions.addWidget(self.settings_toggle)
-        self.preview_mode = QComboBox(accessibleName="Stage preview mode")
-        self.preview_mode.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.preview_mode.addItems(list(StagePreviewMode))
-        self.preview_mode.setVisible(descriptor.changes_pixels)
-        self.preview_mode.currentIndexChanged.connect(self.start_preview)
-        self.comparison.toolbar.insertWidget(2, self.preview_mode)
-        self.comparison.toolbar.setStretch(3, 1)
         self.apply_preview = QPushButton("Preview changes", objectName="previewChanges", autoDefault=False)
         self.apply_preview.clicked.connect(self._preview_changes)
-        actions.addWidget(self.apply_preview)
+        self.draft_actions.addWidget(self.apply_preview)
         self.revert = QPushButton("Revert draft", objectName="revertDraft", autoDefault=False)
+        self.revert.setIcon(icon("undo"))
         self.revert.clicked.connect(self._revert_draft)
         self.apply = QPushButton("Apply to pipeline", objectName="applyDraft", autoDefault=False)
+        primary(self.apply, "play")
         self.apply.clicked.connect(self._apply_draft)
         for control in (self.revert, self.apply):
             control.setVisible(bool(descriptor.editable_parameters))
-            actions.addWidget(control)
+            self.draft_actions.addWidget(control)
+
+        self.statistics = QLabel(objectName="previewStatistics", wordWrap=True)
+        self.feedback = QLabel(objectName="stagePreviewFeedback", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.statistics.setContentsMargins(12, 5, 12, 5)
+        self.statistics.hide()
+        layout.addWidget(self.statistics)
+        self.feedback.hide()
+        actions = preview_footer(layout)
+        self.ready_mark = IconLabel("ready", 20)
+        actions.addWidget(self.ready_mark)
+        self.status = QLabel(objectName="previewStatus")
+        actions.addWidget(self.status)
+        self.live_progress = QProgressBar(accessibleName="Automatic preview progress", textVisible=False,
+                                          objectName="liveProgress")
+        self.live_progress.setFixedSize(96, 6)
+        if self._has_manual_settings and not any(p.preview_on_change for p in descriptor.editable_parameters):
+            self.live_progress.hide()
+        actions.addWidget(self.feedback, 1)
+        self.feedback.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        actions.addStretch(0)
+        actions.addWidget(self.live_progress)
+        actions.addWidget(self.comparison.info)
+        actions.addWidget(self.settings_toggle)
         self.close_button = QPushButton("Close", objectName="closeStagePreview", autoDefault=False)
         self.close_button.clicked.connect(self.reject)
         actions.addWidget(self.close_button)
-        layout.addLayout(actions)
         self._update_actions()
         self.finished.connect(self.comparison.clear)
         self.finished.connect(self._clear_levels_input)
 
+    def _set_title(self, filename):
+        scope = "Preview in pipeline" if self.through_stage else "Preview"
+        self.setWindowTitle(f"{scope} · {self.descriptor.title} · {filename}")
+
+    @staticmethod
+    def _section(text):
+        heading = title(text, point_increase=1)
+        heading.setObjectName("inspectorHeading")
+        return heading
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self.settings_scroll is None:
-            return
-        wide = event.size().width() >= 930
+        width = max(365 if self.levels else 345, self.settings_scroll.widget().minimumSizeHint().width() + 16)
+        wide = event.size().width() >= max(930, width + 560)
         direction = QBoxLayout.Direction
-        self._workspace.setDirection(direction.LeftToRight if wide else direction.TopToBottom)
+        self.comparison.workspace.setDirection(direction.LeftToRight if wide else direction.TopToBottom)
+        self.draft_actions.setDirection(direction.TopToBottom if wide else direction.LeftToRight)
+        self.draft_actions.setContentsMargins(16, 8, 16, 16 if wide else 8)
         self.settings_toggle.setVisible(not wide)
         if wide:
+            self.inspector.setFixedWidth(width)
             self.settings_scroll.setMaximumHeight(16777215)
-            self.settings_scroll.setMaximumWidth(385 if self.levels else 345)
-            self.settings_scroll.show()
         else:
-            self.settings_scroll.setMinimumWidth(0)
-            self.settings_scroll.setMaximumWidth(16777215)
+            self.inspector.setMinimumWidth(0)
+            self.inspector.setMaximumWidth(16777215)
             self.settings_scroll.setMaximumHeight(max(90, min(228, event.size().height() // 3)))
-            self.settings_scroll.setVisible(self.settings_toggle.isChecked())
+        self.settings_scroll.setVisible(wide or self.settings_toggle.isChecked())
 
     def _revert_draft(self):
         if self.levels:
@@ -235,7 +267,7 @@ class StagePreviewWindow(QDialog):
     def change_photo(self, image):
         self._live_timer.stop()
         self.photo_id = image.image_id
-        self.setWindowTitle(f"{self.descriptor.title} · {image.path.name}")
+        self._set_title(image.path.name)
         self.render_dialog.setWindowTitle(self.windowTitle())
         self.comparison.clear()
         if self.pick_neutral:
@@ -433,6 +465,7 @@ class StagePreviewWindow(QDialog):
             self.status.setText("Changes pending")
         else:
             self.status.setText("Preview failed" if self._failed else "Ready")
+        self.ready_mark.setVisible(self.status.text() == "Ready")
         self.apply_preview.setVisible(self._has_manual_settings or self._failed)
         self.apply_preview.setEnabled(not self._close_requested and (unapplied or self._failed))
 

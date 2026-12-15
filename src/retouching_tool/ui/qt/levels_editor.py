@@ -155,8 +155,11 @@ class LevelsEditor(QWidget):
                 label = QLabel(short)
                 label.setBuddy(control)
                 control.setAccessibleName("Midtone gamma" if name == "gamma" else name.replace("_", " ").capitalize())
-                row.addWidget(label)
-                row.addWidget(control)
+                field = QVBoxLayout()
+                field.setSpacing(2)
+                field.addWidget(label)
+                field.addWidget(control)
+                row.addLayout(field, 1)
             layout.addLayout(row)
             if names == INPUT:
                 if preview:

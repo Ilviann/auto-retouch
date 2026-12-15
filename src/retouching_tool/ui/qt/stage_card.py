@@ -1,16 +1,17 @@
 """Qt stage cards and shared controls for the stage comparison dialog."""
 
-from PySide6.QtCore import QRect, QSignalBlocker, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QRect, QRectF, QSignalBlocker, Qt, QUrl, QVariantAnimation, Signal
+from PySide6.QtGui import QDesktopServices, QDoubleValidator, QPainter
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
-    QMenu, QPushButton, QSizePolicy, QSlider, QSpinBox, QStyle, QStyleOptionButton, QStylePainter,
+    QMenu, QPushButton, QSizePolicy, QSlider, QSpinBox, QStyle, QStyleOptionButton,
     QToolButton, QVBoxLayout, QWidget,
 )
 
 from ...config import SCALING_METHODS
 from ...pipeline.definition import BLEND, BLEND_MODE, BooleanParameter, ChoiceParameter, IntegerParameter, MaskTargetParameter, Parameter, ScalingParameter
 from ...pipeline.image_state import EXPOSED_SKIN, FACE_REGIONS, FACIAL_FEATURES, PERSON_FOREGROUND
+from .icons import icon
 from .levels_editor import INPUT, OUTPUT, LevelsEditor
 
 
@@ -45,6 +46,31 @@ class ScalingControl(ChoiceControl):
             self.addItem({"bilinear": "Bilinear", "nearest": "Nearest neighbor"}[method], method)
 
 
+class PercentEntry(QDoubleSpinBox):
+    """Edit a 0–1 fraction as a percentage. Keep the engine's fractional unit in value()."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.setSuffix("%")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+    def textFromValue(self, value):
+        locale = self.locale()
+        return locale.toString(value * 100, "f", 4).rstrip(locale.zeroDigit()).removesuffix(locale.decimalPoint())
+
+    def valueFromText(self, text):
+        value, _ = self.locale().toDouble(text.removesuffix("%").strip())
+        return round(value / 100, self.decimals())
+
+    def validate(self, text, pos):
+        value = text.removesuffix("%").strip()
+        validator = QDoubleValidator(0, 100, 4)
+        validator.setNotation(QDoubleValidator.Notation.StandardNotation)
+        validator.setLocale(self.locale())
+        state, _, _ = validator.validate(value, min(pos, len(value)))
+        return state, text, pos
+
+
 class AmountControl(QWidget):
     """One exact draft value per committed gesture. Never round a loaded value during display."""
 
@@ -61,13 +87,15 @@ class AmountControl(QWidget):
         self.slider.setRange(0, 100)
         self.slider.setTracking(False)
         self.slider.setMinimumWidth(54)
-        self.entry = QDoubleSpinBox(objectName=f"parameter-{name}", decimals=6, singleStep=.01)
+        entry = PercentEntry if (parameter.minimum, parameter.maximum) == (0, 1) else QDoubleSpinBox
+        self.entry = entry(objectName=f"parameter-{name}", decimals=6, singleStep=.01)
         self.entry.setRange(parameter.minimum, parameter.maximum)
         self.entry.setKeyboardTracking(False)
         self.entry.setAccessibleName(f"Exact {parameter.label.lower()}")
-        self.entry.setMinimumWidth(max(self.entry.sizeHint().width(), self.fontMetrics().horizontalAdvance("0.000000") + 30))
-        self.reset = QToolButton(text="Reset", accessibleName=f"Reset {parameter.label.lower()}")
-        self.reset.setToolTip(f"Reset to {parameter.default:g}")
+        self.entry.setMinimumWidth(self.fontMetrics().horizontalAdvance("99.9999%") + 16)
+        self.reset = QToolButton(icon=icon("refresh"), autoRaise=True, accessibleName=f"Reset {parameter.label.lower()}")
+        self.reset.setToolTip(f"Reset to {parameter.default:.0%}" if entry is PercentEntry else
+                              f"Reset to {parameter.default:g}")
         self.setFocusProxy(self.entry)
         row.addWidget(self.slider, 1)
         row.addWidget(self.entry)
@@ -110,7 +138,8 @@ def parameter_control(parameter):
     if parameter == BLEND or isinstance(parameter, Parameter) and parameter.name == "strength":
         return AmountControl(parameter)
     if isinstance(parameter, BooleanParameter):
-        return BooleanControl(parameter.label, objectName=f"parameter-{parameter.name}")
+        label = "Protect facial features" if parameter.name == "protect_features" else parameter.label
+        return BooleanControl(label, toolTip=parameter.label, objectName=f"parameter-{parameter.name}")
     if isinstance(parameter, IntegerParameter):
         control = QSpinBox(objectName=f"parameter-{parameter.name}")
         control.setRange(parameter.minimum, parameter.maximum)
@@ -133,9 +162,11 @@ def add_parameter_row(form, parameter, control):
     if isinstance(control, BooleanControl):
         form.addRow(control)
     elif isinstance(control, AmountControl):
-        label = QLabel(parameter.label)
+        label = QLabel(parameter.label.removesuffix(" (0–1)"))
         label.setBuddy(control)
+        label.setMinimumWidth(max(label.fontMetrics().horizontalAdvance(t) for t in ("Strength", "Blending")))
         row = QHBoxLayout()
+        row.setSpacing(10)
         row.addWidget(label)
         row.addWidget(control, 1)
         form.addRow(row)
@@ -145,7 +176,12 @@ def add_parameter_row(form, parameter, control):
 
 def populate_parameter_form(form, descriptor, controls, *, preview=False):
     levels = None
-    for parameter in descriptor.editable_parameters:
+    parameters = descriptor.editable_parameters
+    if "strength" in controls:
+        # Keep the two amount sliders together in the card and the preview inspector.
+        order = ("strength", "blend", "blend_mode")
+        parameters = sorted(parameters, key=lambda p: order.index(p.name) if p.name in order else len(order))
+    for parameter in parameters:
         if descriptor.operation == "core.levels" and parameter.name in (*INPUT, *OUTPUT):
             if levels is None:
                 levels = LevelsEditor(controls, preview=preview)
@@ -156,7 +192,10 @@ def populate_parameter_form(form, descriptor, controls, *, preview=False):
 
 
 def tag_row(label, entries, hint):
+    rows = QVBoxLayout()
+    rows.setSpacing(4)
     row = QHBoxLayout()
+    rows.addLayout(row)
     row.setSpacing(5)
     caption = QLabel(label)
     caption.setToolTip(hint)
@@ -164,7 +203,12 @@ def tag_row(label, entries, hint):
     row.addWidget(caption)
     aliases = {FACE_REGIONS.key: "areas:face", PERSON_FOREGROUND.key: "areas:people",
                EXPOSED_SKIN.key: "areas:skin", FACIAL_FEATURES.key: "areas:facial features"}
-    for key, version, optional in entries:
+    for index, (key, version, optional) in enumerate(entries):
+        if index and index % 2 == 0:
+            row.addStretch()
+            row = QHBoxLayout()
+            rows.addLayout(row)
+            row.addSpacing(caption.width() + 5)
         name = aliases.get(key, key)
         tag = QLabel(f"{name} · optional" if optional else name, objectName=f"tag-{label}-{key}")
         tag.setTextFormat(Qt.TextFormat.PlainText)
@@ -179,7 +223,7 @@ def tag_row(label, entries, hint):
     if not entries:
         row.addWidget(QLabel("None"))
     row.addStretch()
-    return row
+    return rows
 
 
 def update_choice_dependents(descriptor, controls):
@@ -190,30 +234,67 @@ def update_choice_dependents(descriptor, controls):
 
 
 class StageToggle(QCheckBox):
-    """Keep long operation names readable beside the always-available actions."""
+    """Native checkbox input and accessibility with a compact animated switch."""
+
+    indent = 40
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.motion = QVariantAnimation(self, duration=115)
+        self.motion.valueChanged.connect(lambda _: self.update())
+        self.toggled.connect(self._slide)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def _slide(self, checked):
+        current = self.motion.currentValue() if self.motion.state() == QVariantAnimation.State.Running else None
+        self.motion.stop()
+        if self.isVisible() and not QApplication.instance().property("contrastMode") and self.style().styleHint(
+                QStyle.StyleHint.SH_Widget_Animate, None, self):
+            self.motion.setStartValue(current if current is not None else float(not checked))
+            self.motion.setEndValue(float(checked))
+            self.motion.start()
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
 
     def _text_rect(self):
-        option = QStyleOptionButton()
-        self.initStyleOption(option)
-        return self.style().subElementRect(QStyle.SubElement.SE_CheckBoxContents, option, self)
+        return self.rect().adjusted(self.indent, 0, -2, 0)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         width = max(50, self._text_rect().width())
         bounds = self.fontMetrics().boundingRect(QRect(0, 0, width, 1000), Qt.TextFlag.TextWordWrap, self.text())
-        height = max(self.sizeHint().height(), bounds.height() + 3)
+        height = max(24, bounds.height() + 4)
         if self.minimumHeight() != height:
             self.setFixedHeight(height)
 
     def paintEvent(self, event):
-        option = QStyleOptionButton()
-        self.initStyleOption(option)
-        option.text = ""
-        painter = QStylePainter(self)
-        painter.drawControl(QStyle.ControlElement.CE_CheckBox, option)
-        painter.setPen(self.palette().windowText().color())
-        painter.drawText(self._text_rect(), Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignVCenter, self.text())
-        painter.end()
+        palette = self.palette()
+        with QPainter(self) as painter:
+            if QApplication.instance().property("contrastMode"):
+                option = QStyleOptionButton()
+                self.initStyleOption(option)
+                option.text = ""
+                self.style().drawControl(QStyle.ControlElement.CE_CheckBox, option, painter, self)
+            else:
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                position = (self.motion.currentValue() if self.motion.state() == QVariantAnimation.State.Running
+                            else float(self.isChecked()))
+                y = self.height() / 2 - 8
+                track = palette.highlight().color() if self.isChecked() else palette.light().color()
+                if self.underMouse() and self.isEnabled():
+                    track = track.lighter(115)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(track)
+                painter.drawRoundedRect(QRectF(2, y, 30, 16), 8, 8)
+                painter.setBrush(palette.brightText() if self.isEnabled() else palette.mid())
+                painter.drawEllipse(QRectF(4 + 14 * position, y + 2, 12, 12))
+            if self.hasFocus():
+                painter.setPen(palette.highlight().color())
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 4, 4)
+            painter.setPen(palette.windowText().color())
+            painter.drawText(self._text_rect(), Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignVCenter, self.text())
 
 
 class StageCard(QFrame):
@@ -221,53 +302,40 @@ class StageCard(QFrame):
                  on_duplicate=None, on_reset=None, on_models=None):
         super().__init__(objectName=f"stage-{stage_id}")
         self.descriptor = descriptor
-        self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setProperty("stageCard", True)
-        self.setStyleSheet("""
-            QFrame[stageCard="true"] {
-                background: palette(base); border: 1px solid palette(mid); border-radius: 6px;
-            }
-            QFrame#stageParameters {
-                background: palette(alternate-base); border: 0; border-radius: 4px;
-            }
-        """)
         self.setSizePolicy(self.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Minimum)
         self.setAccessibleName(f"{descriptor.title}, version {descriptor.version}")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(9, 6, 9, 6)
+        layout.setContentsMargins(12, 8, 8, 9)
         layout.setSpacing(3)
 
         header = QHBoxLayout()
         header.setSpacing(2)
         self.number = QLabel(objectName="stageNumber")
-        self.number.setStyleSheet("color: palette(highlight); font-weight: 600;")
+        self.number.setFixedWidth(self.number.fontMetrics().horizontalAdvance("00*") + 2)
         header.addWidget(self.number)
         self.toggle = StageToggle(descriptor.title, objectName="stageEnabled")
         self.toggle.setAccessibleName(f"Enable {descriptor.title}")
         font = self.toggle.font()
         font.setBold(True)
         self.toggle.setFont(font)
-        self.toggle.setStyleSheet("QCheckBox:disabled { color: palette(text); }")
         self.toggle.setToolTip(f"Enable or disable {descriptor.title}\n{descriptor.description}")
         self.toggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.toggle.toggled.connect(lambda checked: on_enable(stage_id, checked))
         header.addWidget(self.toggle, 1)
         version = QLabel(f"v{descriptor.version}", objectName="stageVersion")
         version.setToolTip(f"Implementation version {descriptor.version}\nStage ID {stage_id}")
-        icon = QStyle.StandardPixmap
-        self.move_up = self._action("Move up", "moveStageUp", icon.SP_ArrowUp)
-        self.move_up.setArrowType(Qt.ArrowType.UpArrow)
+        self.move_up = self._action("Move up", "moveStageUp", "up")
         self.move_up.clicked.connect(lambda: on_move(stage_id, -1))
         header.addWidget(self.move_up)
-        self.move_down = self._action("Move down", "moveStageDown", icon.SP_ArrowDown)
-        self.move_down.setArrowType(Qt.ArrowType.DownArrow)
+        self.move_down = self._action("Move down", "moveStageDown", "down")
         self.move_down.clicked.connect(lambda: on_move(stage_id, 1))
         header.addWidget(self.move_down)
-        remove = self._action("Remove", "removeStage", icon.SP_TrashIcon)
+        remove = self._action("Remove", "removeStage", "remove")
         remove.clicked.connect(lambda: on_remove(stage_id))
         header.addWidget(remove)
-        self.expand = QToolButton(checkable=True, accessibleName=f"Expand {descriptor.title}")
-        self.expand.setArrowType(Qt.ArrowType.RightArrow)
+        self.expand = QToolButton(checkable=True, autoRaise=True, icon=icon("expand"),
+                                  accessibleName=f"Expand {descriptor.title}", toolTip="Show stage settings")
         header.addWidget(self.expand)
         layout.addLayout(header)
         self.status_label = QLabel(objectName="stageStatus", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
@@ -276,6 +344,7 @@ class StageCard(QFrame):
         self.summary = QLabel(objectName="stageSummary", textFormat=Qt.TextFormat.PlainText, wordWrap=True)
         self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         summary = QHBoxLayout()
+        summary.addSpacing(self.number.width() + header.spacing() + self.toggle.indent)
         summary.addWidget(self.summary, 1)
         summary.addWidget(version)
         layout.addLayout(summary)
@@ -287,12 +356,13 @@ class StageCard(QFrame):
         layout.addWidget(body)
         body.hide()
         self.expand.toggled.connect(body.setVisible)
-        self.expand.toggled.connect(lambda opened: self.expand.setArrowType(
-            Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow))
+        self.expand.toggled.connect(self._fold)
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(4, 4, 6, 4)
+        layout.setSpacing(7)
         self.settings = QToolButton(objectName="stageMenu")
         self.settings.setText("Settings")
+        self.settings.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         self.settings.setAccessibleName("Stage settings menu")
         self.settings.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.menu = QMenu(self.settings)
@@ -306,16 +376,15 @@ class StageCard(QFrame):
         self.settings.setMenu(self.menu)
         actions = QHBoxLayout()
         if on_duplicate:
-            duplicate = QPushButton("Duplicate", objectName="duplicateStage")
+            duplicate = QPushButton("Duplicate", flat=True, objectName="duplicateStage")
             duplicate.clicked.connect(lambda: on_duplicate(stage_id))
             actions.addWidget(duplicate)
         if on_reset and descriptor.editable_parameters:
-            reset = QPushButton("Reset", objectName="resetStage", toolTip="Restore default parameters for this stage")
+            reset = QPushButton("Reset", flat=True, objectName="resetStage", toolTip="Restore default parameters for this stage")
             reset.clicked.connect(lambda: on_reset(stage_id))
             actions.addWidget(reset)
         actions.addStretch()
         actions.addWidget(self.settings)
-        layout.addLayout(actions)
         layout.addWidget(self.status_label)
         self.asset_actions = QWidget()
         buttons = QHBoxLayout(self.asset_actions)
@@ -342,24 +411,22 @@ class StageCard(QFrame):
         inputs.extend((spec.key, spec.version, True) for spec in descriptor.optional)
         outputs = [("pixels", None, False)] if descriptor.changes_pixels else []
         outputs.extend((spec.key, spec.version, False) for spec in descriptor.provides)
-        layout.addLayout(tag_row("In", inputs, "Data used by this stage. Dashed tags are optional."))
         effects = ["Source metadata is preserved."]
         if descriptor.changes_geometry:
             effects.append("A geometry change drops upstream context.")
         else:
             effects.append("Later stages can reuse each output until another stage writes the same key.")
-        layout.addLayout(tag_row("Out", outputs, " ".join(effects)))
 
         self.parameters = {}
         self.levels = None
         self.displayed_values = {}
         if descriptor.editable_parameters:
             settings = QFrame(objectName="stageParameters")
-            settings.setFrameShape(QFrame.Shape.StyledPanel)
             form = QFormLayout(settings)
-            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
             form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-            form.setContentsMargins(9, 6, 9, 6)
+            form.setContentsMargins(0, 3, 0, 3)
+            form.setVerticalSpacing(7)
             for parameter in descriptor.editable_parameters:
                 name = parameter.name
                 control = parameter_control(parameter)
@@ -374,23 +441,36 @@ class StageCard(QFrame):
             self.levels = populate_parameter_form(form, descriptor, self.parameters)
             layout.addWidget(settings)
 
-        self.preview = QPushButton("Preview", objectName="previewStage")
+        self.preview = QPushButton(icon("play"), "Preview", objectName="previewStage")
         self.preview.setToolTip("Run this operation on the original selected photo.")
         self.preview.clicked.connect(lambda: on_preview(stage_id, False))
-        self.preview_pipeline = QPushButton("Preview in pipeline", objectName="previewStagePipeline")
+        self.preview_pipeline = QPushButton(icon("models"), "Preview in pipeline", objectName="previewStagePipeline")
         self.preview_pipeline.setToolTip("Compare this operation's input and output after earlier enabled stages.")
         self.preview_pipeline.clicked.connect(lambda: on_preview(stage_id, True))
         self._preview_ready = False
         self.set_preview_available(False)
         previews = QHBoxLayout()
-        previews.addStretch()
         previews.addWidget(self.preview)
         previews.addWidget(self.preview_pipeline)
         layout.addLayout(previews)
+        layout.addSpacing(3)
+        layout.addLayout(tag_row("In", inputs, "Data used by this stage. Dashed tags are optional."))
+        layout.addLayout(tag_row("Out", outputs, " ".join(effects)))
+        layout.addLayout(actions)
 
-    def _action(self, label, name, icon):
+    def _fold(self, opened):
+        verb = "Collapse" if opened else "Expand"
+        self.expand.setIcon(icon("collapse" if opened else "expand"))
+        self.expand.setAccessibleName(f"{verb} {self.descriptor.title}")
+        self.expand.setToolTip(f"{verb} stage settings")
+        self.setProperty("expanded", opened)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def _action(self, label, name, glyph):
         button = QToolButton(objectName=name)
-        button.setIcon(self.style().standardIcon(icon))
+        button.setIcon(icon(glyph))
         button.setAutoRaise(True)
         button.setAccessibleName(label)
         button.setToolTip(label)
@@ -412,8 +492,12 @@ class StageCard(QFrame):
         for p in self.descriptor.parameters:
             if isinstance(p, (ChoiceParameter, Parameter, IntegerParameter)):
                 value = values[p.name]
-                parts.append(str(value) if isinstance(p, ChoiceParameter)
-                             else f"{p.label.split(' (')[0]} {value:g}")
+                if isinstance(p, ChoiceParameter):
+                    parts.append(str(value))
+                elif p.name == "strength" and (p.minimum, p.maximum) == (0, 1):
+                    parts.append(f"Strength {value:.0%}")
+                else:
+                    parts.append(f"{p.label.split(' (')[0]} {value:g}")
                 break
         if self.descriptor.changes_pixels:
             parts.append(f"{values['blend_mode'].title()} {values['blend']:.0%}")
@@ -421,7 +505,7 @@ class StageCard(QFrame):
             target = guide.target
             if target.startswith("Exposed skin · #") or target.startswith("Detected faces · #"):
                 name, source, *extra = target.split(" · ")
-                target = " · ".join([f"{name} {source.split()[0]}", *extra])
+                target = " · ".join([f"{name}\u00a0{source.split()[0]}", *extra])
             parts.append(target if target != "Analysis" else "Analysis only")
         self.summary.setText(" · ".join(parts))
         self.summary.setToolTip(f"{self.descriptor.description}\n{guide.target}")
@@ -432,6 +516,11 @@ class StageCard(QFrame):
             note = guide.fix
         else:
             note = guide.warning
+        severity = "error" if status.state in ("unavailable", "blocked") else "warning"
+        if self.notice.property("severity") != severity:
+            self.notice.setProperty("severity", severity)
+            self.notice.style().unpolish(self.notice)
+            self.notice.style().polish(self.notice)
         self.notice.setText(note)
         self.notice.setVisible(bool(note))
         self.preview_pipeline.setToolTip(guide.fix or guide.target)

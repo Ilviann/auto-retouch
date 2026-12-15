@@ -188,6 +188,13 @@ Carry stable IDs and request/revision IDs so a stale asynchronous result cannot
 replace newer state. Diagnostics and validation return codes/data rather than
 displaying dialogs from processing code.
 
+The desktop uses the pinned PySide6 Essentials Qt Widgets, Fusion controls,
+a dark palette and a shared style sheet. Vector icons and the photo delegate
+use Qt painting in `ui/qt/`. A Windows high-contrast preference releases the
+custom palette and style. The contact sheet and preview inspector resize and
+wrap controls independently of inference backend selection.
+[Desktop verification](verification/desktop-updates.md#dark-only-workspace-and-previews)
+
 The Qt adapter owns widgets, item models, delegates, Qt signals, dialogs, and
 UI-thread dispatch. It maps application state/events into Qt models and user
 actions into application commands. Toolkit-specific presenters are allowed in

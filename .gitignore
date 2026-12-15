@@ -19,6 +19,7 @@ config.json
 # Temporary processing artifacts and diagnostic logs
 .work/
 logs/
+temp/
 
 # Local photos and exported images
 photos/

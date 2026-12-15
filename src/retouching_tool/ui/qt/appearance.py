@@ -1,148 +1,212 @@
-"""Neutral application surfaces with one accent. Preserve the system high-contrast palette."""
+"""Auto ReTouch desktop colors. Windows high contrast takes precedence over the studio palette."""
 
-from PySide6.QtCore import QObject, Qt
+from pathlib import Path
+
+from PySide6.QtCore import QDir, QObject, Qt
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication, QComboBox
+from PySide6.QtWidgets import QApplication
 
-from ...errors import RetouchingError
+
+def _studio_palette():
+    palette = QPalette()
+    role = QPalette.ColorRole
+    colors = {
+        role.Window: "#202124", role.WindowText: "#f0f1f3",
+        role.Base: "#191a1c", role.AlternateBase: "#282a2d", role.Text: "#f0f1f3",
+        role.Button: "#303236", role.ButtonText: "#eaebed", role.Mid: "#494c51",
+        role.Light: "#595c62", role.Dark: "#151619", role.Midlight: "#3d4045", role.Shadow: "#101113",
+        role.Highlight: "#78b2ff", role.HighlightedText: "#101c2a", role.Accent: "#78b2ff",
+        role.Link: "#8ebfff", role.PlaceholderText: "#a7abb2", role.BrightText: "#ffffff",
+        role.ToolTipBase: "#303236", role.ToolTipText: "#f0f1f3",
+    }
+    for key, color in colors.items():
+        palette.setColor(key, QColor(color))
+    for key in (role.Text, role.ButtonText, role.WindowText):
+        palette.setColor(QPalette.ColorGroup.Disabled, key, QColor("#90949c"))
+    palette.setColor(QPalette.ColorGroup.Disabled, role.Highlight, QColor("#50565f"))
+    return palette
 
 
 STYLE = """
-    QPushButton, QToolButton {
+    QToolTip { padding: 4px; border: 1px solid palette(mid); }
+    QFrame#appBar, QFrame#batchFooter, QFrame#previewFooter, QFrame#previewTools {
+        background: #1b1c1e;
+    }
+    QFrame#appBar, QFrame#folders, QFrame#previewTools { border-bottom: 1px solid #393b3e; }
+    QFrame#batchFooter, QFrame#previewFooter { border-top: 1px solid #404247; }
+    QFrame#pipeline, QFrame#inspector { background: #222326; }
+    QFrame#inspector { border-left: 1px solid #3c3e42; }
+    QFrame#pipelineHead { border-bottom: 1px solid #424448; }
+    QSplitter::handle { background: #323438; }
+    QSplitter::handle:hover { background: palette(highlight); }
+    QLabel#sectionTitle, QLabel#jobHeading { font-weight: 600; }
+    QFrame#appBar QPushButton { icon-size: 19px; }
+    QLabel#stageNumber, QLabel#stageSummary, QLabel#stageVersion, QLabel#batchSourceSummary,
+    QLabel#previewTarget, QLabel#draftScope, QLabel#previewStatistics, QLabel#photoInfo,
+    QLabel#hint, QLabel#currentZoom, QLabel#operationLabel, QLabel#jobTiming { color: #b7bbc3; }
+    QLabel#stageNotice, QLabel#batchBlocker, QLabel#stageStatus, QLabel#diagnosticsWarning,
+    QLabel#stagePreviewFeedback, QLabel#jobWorkerWarning, QLabel#photoWarning,
+    QLabel#pipelineCommandError { color: #ffc287; }
+    QLabel#stageNotice[severity="error"], QLabel#batchBlocker { color: #ff999b; }
+    QLabel#pictureCaption { color: #ebedf0; background: #191a1c; padding: 3px 8px; }
+    QLabel#inspectorHeading { border-top: 1px solid #474a4e; margin-top: 6px; padding-top: 12px; }
+    QProgressBar#liveProgress { border: none; border-radius: 3px; background: #414449; }
+    QLabel#previewStatus, QLabel#batchReadiness { font-weight: 600; }
+    QProgressBar#liveProgress::chunk { background: palette(highlight); border-radius: 3px; }
+    QFrame[stageCard="true"] { background: #222326; border-bottom: 1px solid #404246; }
+    QFrame[stageCard="true"][expanded="true"] { background: #292b2e; border-left: 3px solid palette(highlight); }
+    QFrame#modelRow { border: 1px solid #404246; border-radius: 5px; background: #26282b; }
+    QGroupBox { font-weight: 600; border: 1px solid #414348; border-radius: 5px;
+                margin-top: 0.8em; padding: 0.7em 3px 3px; }
+    QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 5px; }
+    QScrollArea { background: transparent; border: none; }
+    QScrollArea > QWidget > QWidget { background: palette(window); }
+    QScrollArea#pipelineScroll > QWidget > QWidget, QScrollArea#stageSettingsScroll > QWidget > QWidget {
+        background: #222326;
+    }
+    QAbstractItemView, QPlainTextEdit, QMenu {
+        background: palette(base); color: palette(text); selection-color: palette(highlighted-text);
+        selection-background-color: palette(highlight); border: 1px solid #45474d; border-radius: 4px;
+    }
+    QPlainTextEdit { padding: 5px; }
+    QTableWidget { gridline-color: #36383c; alternate-background-color: #202225; }
+    QTableWidget::item { padding: 1px 5px; }
+    OperationChoice { background: #26282b; border: 1px solid #474a4e; border-radius: 6px; padding: 0; }
+    OperationChoice:hover, OperationChoice:focus { background: #2c333d; border-color: palette(highlight); }
+    OperationChoice:pressed { background: #28394e; }
+    QHeaderView::section { border: none; border-right: 1px solid #474a50; padding: 5px 7px;
+                           background: #2b2d31; color: #d3d7de; font-weight: 600; }
+    QListWidget#batchImages { border: none; background: palette(base); }
+    QMenu { padding: 4px; }
+    QMenu::item { padding: 6px 21px; border-radius: 3px; }
+    QMenu::item:selected { background: #354961; color: palette(text); }
+    QMenu::item:disabled { color: palette(placeholder-text); }
+    QMenu::separator { height: 1px; background: palette(mid); margin: 4px; }
+
+    QPushButton, QToolButton, QLineEdit, QComboBox, QAbstractSpinBox {
         background: palette(button); color: palette(button-text);
-        border: 1px solid palette(mid); border-radius: 5px;
-        padding: 4px 9px;
+        border: 1px solid #54575d; border-radius: 4px; padding: 5px 9px;
     }
-    QToolButton { padding: 2px 4px; border-radius: 4px; }
-    QToolButton[popupMode="InstantPopup"] { padding-right: 17px; }
-    QToolButton::menu-indicator { subcontrol-origin: padding; subcontrol-position: center right; right: 3px; }
-    QPushButton:disabled, QToolButton:disabled { color: palette(placeholder-text); background: palette(window); }
-    QToolButton[autoRaise="true"] { background: transparent; border-color: transparent; padding: 0; }
-    QPushButton:hover, QToolButton:hover { border-color: palette(highlight); background: palette(alternate-base); }
-    QPushButton:checked, QPushButton:pressed, QToolButton:checked, QToolButton:pressed {
-        background: palette(alternate-base); border-color: palette(highlight);
+    QLineEdit, QComboBox, QAbstractSpinBox { padding: 5px 6px; selection-color: palette(highlighted-text);
+                                          selection-background-color: #78b2ff; }
+    QLineEdit { placeholder-text-color: palette(placeholder-text); }
+    QLineEdit:read-only { background: #292b2f; }
+    QAbstractSpinBox { padding: 3px 4px; }
+    QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { width: 16px; border: none; }
+    QAbstractSpinBox::up-arrow { image: url(retouch:up.svg); width: 12px; height: 12px; }
+    QAbstractSpinBox::down-arrow { image: url(retouch:down.svg); width: 12px; height: 12px; }
+    QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover { background: #52565b; }
+    PercentEntry::up-button, PercentEntry::down-button { width: 0; height: 0; }
+    PercentEntry::up-arrow, PercentEntry::down-arrow { width: 0; height: 0; image: none; }
+    QComboBox { padding-right: 22px; }
+    QComboBox::drop-down { border: none; width: 20px; }
+    QComboBox::down-arrow { image: url(retouch:down.svg); width: 16px; height: 16px; }
+    QComboBox QAbstractItemView { background: #292b2e; padding: 3px; }
+    QComboBox QAbstractItemView::item { min-height: 1.65em; }
+    QPushButton[flat="true"], QToolButton[autoRaise="true"] {
+        background: transparent; border-color: transparent; padding: 4px 6px;
     }
-    QLineEdit {
-        background: palette(base); color: palette(text); border: 1px solid palette(mid);
-        border-radius: 4px; padding: 4px 6px; placeholder-text-color: palette(placeholder-text);
+    QPushButton[glyphOnly="true"], QToolButton { padding: 4px; }
+    QToolButton[autoRaise="true"] { padding: 3px; }
+    QPushButton[hasMenu="true"], QToolButton[popupMode="InstantPopup"] { padding-right: 18px; }
+    QPushButton::menu-indicator, QToolButton::menu-indicator {
+        subcontrol-origin: padding; subcontrol-position: center right; right: 3px;
     }
-    QLineEdit:read-only { background: palette(alternate-base); }
-    QLineEdit:disabled { color: palette(placeholder-text); }
-    QPushButton:focus, QLineEdit:focus, QToolButton:focus {
-        border: 1px solid palette(highlight);
+    QPushButton:hover, QToolButton:hover, QPushButton[flat="true"]:hover, QToolButton[autoRaise="true"]:hover {
+        background: #3b3e43; border-color: #656970;
     }
-    QComboBox QAbstractItemView { background: palette(base); color: palette(text); }
-    QGroupBox { border: 1px solid palette(mid); border-radius: 5px; margin-top: 0.6em; padding-top: 0.5em; }
-    QGroupBox::title {
-        subcontrol-origin: margin; left: 8px; padding: 0 4px; color: palette(window-text); background: palette(window);
+    QLineEdit:hover, QComboBox:hover, QAbstractSpinBox:hover { border-color: #797e86; }
+    QPushButton:checked, QToolButton:checked, QPushButton[flat="true"]:checked, QToolButton[autoRaise="true"]:checked {
+        color: #9ac6ff; background: #28394e; border-color: #557fb2;
     }
-    QListWidget#batchImages, QTableWidget#jobImages {
-        border: 1px solid palette(mid); border-radius: 5px;
+    QPushButton:pressed, QToolButton:pressed { background: #22252a; }
+    QPushButton:disabled, QToolButton:disabled, QLineEdit:disabled, QAbstractSpinBox:disabled, QComboBox:disabled {
+        background: #27292c; color: #9599a1; border-color: #393c41;
     }
-    QScrollArea#pipelineScroll, QScrollArea#pipelineScroll > QWidget > QWidget {
-        border: none; background: palette(window);
+    QPushButton[flat="true"]:disabled, QToolButton[autoRaise="true"]:disabled {
+        background: transparent; border-color: transparent;
     }
-    QLabel#stageNumber { color: palette(highlight); font-weight: 600; }
-    QPushButton#startBatch, QPushButton#applyDraft, QPushButton#runPreviewPipeline {
-        border: 1px solid palette(highlight); background: palette(highlight); color: palette(highlighted-text);
-        font-weight: 600; padding: 6px 15px;
+    QPushButton[segment] { padding: 5px 8px; border-radius: 0; border-right-width: 0; }
+    QPushButton[segment="first"] { border-top-left-radius: 4px; border-bottom-left-radius: 4px; }
+    QPushButton[segment="last"] { border-top-right-radius: 4px; border-bottom-right-radius: 4px; border-right-width: 1px; }
+    QPushButton[segment]:checked:enabled, QPushButton[primary="true"]:enabled {
+        background: palette(highlight); border-color: palette(highlight); color: palette(highlighted-text);
     }
-    QPushButton#startBatch:disabled, QPushButton#applyDraft:disabled, QPushButton#runPreviewPipeline:disabled {
-        background: palette(mid); border-color: palette(mid); color: palette(window-text);
+    QPushButton[primary="true"] { font-weight: 600; padding: 7px 15px; }
+    QPushButton[primary="true"]:hover:enabled { background: #99c5ff; }
+    QPushButton[primary="true"]:pressed:enabled { background: #619ce7; }
+    QPushButton#cancelJob:enabled { color: #ffa6a6; }
+    QPushButton#toggleExportSettings { text-align: left; }
+    QPushButton:focus, QLineEdit:focus, QAbstractSpinBox:focus, QComboBox:focus, QToolButton:focus,
+    QPlainTextEdit:focus, QPushButton[flat="true"]:focus, QToolButton[autoRaise="true"]:focus {
+        border-color: #9bcaff;
     }
-    QPushButton#startBatch:focus, QPushButton#applyDraft:focus, QPushButton#runPreviewPipeline:focus {
-        border: 1px solid palette(text);
+    QPushButton[primary="true"]:enabled:focus, QPushButton[segment]:checked:enabled:focus {
+        border: 1px solid white;
     }
-    QPushButton#toggleExportSettings { text-align: left; padding-left: 12px; }
-    QFrame#modelRow { border: 1px solid palette(mid); border-radius: 6px; background: palette(base); }
-    QSplitter::handle { background: palette(window); }
+    QCheckBox, QRadioButton { spacing: 7px; }
+    QCheckBox::indicator, QRadioButton::indicator {
+        width: 14px; height: 14px; border: 1px solid #93979e; border-radius: 3px; background: #232528;
+    }
+    QCheckBox::indicator:checked { background: palette(highlight); border-color: palette(highlight);
+                                    image: url(retouch:check.svg); }
+    QRadioButton::indicator { border-radius: 8px; }
+    QRadioButton::indicator:checked {
+        border: 4px solid palette(highlight); width: 8px; height: 8px; background: #19212a;
+    }
+    QCheckBox::indicator:disabled, QRadioButton::indicator:disabled { border-color: #676a70; background: #51555a; }
+    QCheckBox::indicator:focus, QRadioButton::indicator:focus,
+    QCheckBox::indicator:hover, QRadioButton::indicator:hover { border-color: #ffffff; }
+    QSlider:horizontal { min-height: 20px; }
+    QSlider::groove:horizontal { height: 5px; border-radius: 2px; background: #64676d; }
+    QSlider::sub-page:horizontal { background: #74acfb; border-radius: 2px; }
+    QSlider::handle:horizontal { width: 12px; margin: -4px 0; border-radius: 6px; background: #f5f6f7; }
+    QSlider::handle:horizontal:hover, QSlider::handle:horizontal:focus {
+        background: #ffffff; border: 2px solid #83b7ff; width: 10px; margin: -5px 0; border-radius: 7px;
+    }
+    QSlider::handle:horizontal:disabled, QSlider::sub-page:horizontal:disabled { background: #9298a0; }
+    QScrollBar:vertical { width: 12px; margin: 0; background: transparent; }
+    QScrollBar:horizontal { height: 12px; margin: 0; background: transparent; }
+    QScrollBar::handle { background: #696d75; border-radius: 3px; margin: 3px; min-height: 28px; min-width: 28px; }
+    QScrollBar::handle:hover { background: #969ba3; }
+    QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+    QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 """
 
 
 class Appearance(QObject):
-    def __init__(self, window, application):
+    def __init__(self, window):
         super().__init__(window)
-        self.window, self.application = window, application
-        self.selector = QComboBox(objectName="appearance", accessibleName="Color theme", toolTip="Color theme")
-        self.selector.addItems(("System", "Light", "Dark"))
-        try:
-            choice = application.state.read().get("appearance")
-            if choice in ("Light", "Dark"):
-                self.selector.setCurrentText(choice)
-        except (OSError, RetouchingError) as exc:
-            self._warn(exc)
-        self.selector.currentTextChanged.connect(self._select)
+        QDir.setSearchPaths("retouch", [str(Path(__file__).with_name("symbols"))])
+        self.window = window
         self.app = QApplication.instance()
         if not self.app.property("platformStyle"):
             self.app.setProperty("platformStyle", self.app.style().name())
+        font = self.app.font()
+        if 0 < font.pointSizeF() < 10.5:
+            font.setPointSizeF(10.5)
+            self.app.setFont(font)
         self.hints = self.app.styleHints()
-        self.accessibility = self.hints.accessibility()
         self.hints.colorSchemeChanged.connect(self._apply_palette)
+        self.accessibility = self.hints.accessibility()
         self.accessibility.contrastPreferenceChanged.connect(self.apply)
         self.apply()
 
-    def _warn(self, exc):
-        self.application.window_state_warning = f"Could not restore or save the color theme. {exc}"
-        self.application.diagnostics.emit("APPEARANCE_SETTINGS_FAILED", self.application.window_state_warning,
-            component="desktop", level="WARNING", exc_info=True, state_path=self.application.state.path)
-
-    def _select(self, value):
-        self.apply()
-        try:
-            self.application.state.update(appearance=value)
-        except (OSError, RetouchingError) as exc:
-            self._warn(exc)
-
     def apply(self):
         contrast = self.accessibility.contrastPreference() == Qt.ContrastPreference.HighContrast
-        self.selector.setDisabled(contrast)
         self.app.setProperty("contrastMode", contrast)
-        # Windows 11 paints native controls from the Qt color scheme even with
-        # a custom palette. Relinquish the override for System and high contrast.
-        selected = self.selector.currentText()
-        previous = self.hints.colorScheme()
-        if contrast or selected == "System":
+        # Keep the native window frame and dialogs in sync. Fusion gives the
+        # widget controls the same dark surfaces on both Windows 10 and 11.
+        if contrast:
             self.hints.unsetColorScheme()
         else:
-            self.hints.setColorScheme(Qt.ColorScheme[selected])
-        # A change already triggers _apply_palette via colorSchemeChanged.
-        if self.hints.colorScheme() == previous:
-            self._apply_palette()
+            self.hints.setColorScheme(Qt.ColorScheme.Dark)
+        style = self.app.property("platformStyle") if contrast else "fusion"
+        if self.app.style().name() != style:
+            self.app.setStyle(style)
+        self._apply_palette()
 
     def _apply_palette(self):
         contrast = self.app.property("contrastMode")
-        selected = self.selector.currentText()
-        dark = selected == "Dark" or selected == "System" and self.hints.colorScheme() == Qt.ColorScheme.Dark
-        # Older Windows styles paint light controls even with a dark scheme.
-        style = self.app.property("platformStyle")
-        if dark and not contrast and style in ("windowsvista", "windows"):
-            style = "fusion"
-        if self.app.style().name() != style:
-            self.app.setStyle(style)
-        if contrast:
-            self.app.setPalette(QPalette())
-            self.window.setStyleSheet("")
-            return
-        palette = QPalette()
-        role = QPalette.ColorRole
-        colors = {
-            role.Window: ("#f2f4f7", "#202328"), role.WindowText: ("#202833", "#e7ebf0"),
-            role.Base: ("#ffffff", "#2a2e34"), role.AlternateBase: ("#e9eef4", "#343a43"),
-            role.Text: ("#202833", "#e7ebf0"), role.Button: ("#ffffff", "#30363e"),
-            role.ButtonText: ("#202833", "#e7ebf0"), role.Mid: ("#cdd4dd", "#49515d"),
-            role.Light: ("#ffffff", "#515966"), role.Dark: ("#c3cad4", "#87919d"),
-            role.Midlight: ("#edf0f5", "#3b414a"), role.Shadow: ("#a7afbd", "#15191e"),
-            role.Highlight: ("#1764b6", "#88bfff"), role.HighlightedText: ("#ffffff", "#0f253e"),
-            role.Link: ("#125da5", "#9dcbff"), role.PlaceholderText: ("#606c7a", "#a5aebb"),
-            role.ToolTipBase: ("#ffffff", "#2a2e34"), role.ToolTipText: ("#202833", "#e7ebf0"),
-        }
-        for key, shades in colors.items():
-            palette.setColor(key, QColor(shades[dark]))
-        palette.setColor(role.Accent, palette.color(role.Highlight))
-        for key in (role.Text, role.ButtonText, role.WindowText):
-            palette.setColor(QPalette.ColorGroup.Disabled, key, palette.color(role.PlaceholderText))
-        self.app.setPalette(palette)
-        warning = "#ffb489" if dark else "#983f13"
-        self.window.setStyleSheet(STYLE + """
-            QLabel#stageNotice, QLabel#batchBlocker, QLabel#stageStatus, QLabel#diagnosticsWarning,
-            QLabel#pipelineCommandError { color: """ + warning + "; }")
+        self.app.setPalette(QPalette() if contrast else _studio_palette())
+        self.window.setStyleSheet("" if contrast else STYLE)

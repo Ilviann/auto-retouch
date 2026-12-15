@@ -272,7 +272,10 @@ to pan. The panes share magnification and image center across mode changes
 and stage refreshes. **100%** preserves the inspected center and maps an oriented
 input or result pixel to one physical screen pixel. **Fit** recenters the image
 and fits the visible panes.
-The stage parameters are a local draft. Parameters marked `preview_on_change`
+The stage parameters are a local draft. The card and preview show blending
+and strength values with a 0–1 range as percentages. An edit of 55% becomes
+`0.55` in the draft and in saved JSON. Opening the editor leaves the original
+precision intact. Parameters marked `preview_on_change`
 refresh after a short debounce. Other parameters enter the preview when the
 user selects **Preview changes**. Automatic renders use a fixed-size footer bar
 that stays visible between updates. Stages with manual parameters open a

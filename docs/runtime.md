@@ -209,8 +209,10 @@ checkbox, destination, processing mode, active export format and each format's
 options from `state.json`. The first launch uses the setup defaults. A new
 batch rechecks the destination and asks how to handle existing outputs.
 
-The desktop stores theme, thumbnail size and photo choices separately from
-pipeline JSON. Each group of choices belongs to a normalized set of source
+The desktop uses one dark appearance and respects Windows high contrast.
+An older `appearance` value in `state.json` is accepted, ignored and preserved
+when other settings change. The desktop stores thumbnail size and photo choices
+separately from pipeline JSON. Each group of choices belongs to a normalized set of source
 paths and a recursion setting. The five most recent groups can be restored.
 An unchanged path also needs matching filesystem identity, size and modification
 time. New and replaced photos start included, unpinned and without review notes.
