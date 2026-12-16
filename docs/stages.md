@@ -386,6 +386,8 @@ reflections can be missed, and makeup highlights can be selected. The skin mask
 can cover edges of small facial features. Inspect these areas when tuning
 strength. Fully clipped highlights contain no recoverable texture.
 
+## Alibaba skin retouching stage
+
 Choose either operation in the Add menu. Both use the PyTorch device recorded by
 setup (CPU or CUDA) for preview and batch inference. When using both,
 put cleanup before smoothing to apply the tone adjustment to the repaired pixels.
@@ -401,7 +403,8 @@ Each card has its own enable switch and settings.
 | --- | --- | --- |
 | Strength | 1.0 | Mixes the edit with the model input in linear RGB, from 0 (pass through) to 1 (full edit). |
 | Use face rects from context | On | Applies the operation to upstream face regions when available. Turning it off selects the whole image. |
-| Downscaling / Upscaling | Use app setting | Independently select the app setting, bilinear, or nearest neighbor in each direction. |
+| Downscaling / Upscaling | Use app setting | Choose an independent [filter](pipeline.md#processing-scale-settings) in each direction. |
+| Preserve fine detail when resizing | Off | For an oversized input, enlarge the signed edit and add it to the full-resolution original. This retains fine texture and may also retain small blemishes. |
 | Blend mode | Normal | Selects how edited pixels combine with the full-resolution input. See [stage controls](pipeline.md#stage-controls-and-model-availability). |
 | Blending | 1.0 | Sets the opacity of the chosen blend mode, from 0 to 1. |
 
@@ -472,7 +475,13 @@ A 7200 × 4800 image with two 900 × 900 face crops needs no size warning.
 The same image used whole needs approval to run at 5000 × 3333 and return to
 7200 × 4800. An oversized face crop triggers the same rule for that crop.
 Exactly 5000 pixels on the longest side is within the limit. Restoring the
-dimensions cannot recover fine detail lost during downscaling.
+dimensions alone cannot recover fine detail lost during downscaling. With
+**Preserve fine detail when resizing**, the stage subtracts its reduced input
+from the reduced result in linear RGB, enlarges that difference, adds it to
+the original region and clamps to the SDR range before masking and blending.
+An unchanged model result therefore keeps the original pixels. The setting
+has no effect on a crop within the limit. The model still sees the reduced
+image and can miss small blemishes.
 
 Preview asks for consent when an actual input exceeds the limit. Batch creation
 checks the selected JPEG headers and requests conditional permission once per

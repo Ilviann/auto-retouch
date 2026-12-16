@@ -48,6 +48,7 @@ class BooleanParameter:
     default: bool
     optional_context_key: str | None = None
     preview_on_change: bool = False
+    help_text: str = ""
 
     def validate(self, value):
         if type(value) is not bool:
@@ -77,8 +78,9 @@ class ScalingParameter:
     preview_on_change: bool = False
 
     def validate(self, value):
-        if value not in ("inherit", *SCALING_METHODS):
-            raise RetouchingError("PARAMETER_INVALID", f"Unknown {self.name} method. Choose an app setting or a supported filter.")
+        choices = SCALING_METHODS[self.name]
+        if value not in ("inherit", *choices):
+            raise RetouchingError("PARAMETER_INVALID", f"Unknown {self.name} method. Choose inherit or one of {', '.join(choices)}.")
         return value
 
 
@@ -168,7 +170,8 @@ LEGACY_STAGE_DEFAULTS = {
     ("retouch.skin_shine_reduction", 1): {"protect_features": True},
     ("analysis.face_detection", 1): {"expand_pixels": 0},
     ("retouch.alibaba_skin", 1): {"use_face_rects": True},
-    ("retouch.alibaba_skin_tone_smoothing", 1): {"use_exposed_skin": False},
+    ("retouch.alibaba_skin_tone_smoothing", 1): {"use_exposed_skin": False, "preserve_detail": False},
+    ("retouch.alibaba_blemish_cleanup", 1): {"preserve_detail": False},
 }
 
 # Optional inputs introduced after v1 shipped do not affect the legacy contract

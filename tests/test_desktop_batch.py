@@ -353,6 +353,12 @@ class DesktopBatchTests(unittest.TestCase):
         (preset_folder / "Studio.json").write_text(json.dumps(app.pipeline_service.status.definition.to_json()))
         dialog.fields["pipelines"].setText(preset_folder.name)
         self.assertEqual(dialog.scaling["downscale"].value(), "bilinear")
+        down = dialog.scaling["downscale"]
+        self.assertEqual(down.findData("bicubic_smoother"), -1)
+        self.assertEqual(dialog.scaling["upscale"].findData("area"), -1)
+        down.setValue("area")
+        self.assertIn("moiré", down.hint.text())
+        self.assertEqual(down.hint.text(), down.accessibleDescription())
         dialog.scaling["upscale"].setValue("nearest")
         dialog.fields["temporary"].setText("logs")
         save = dialog.buttons.button(QDialogButtonBox.StandardButton.Save)
@@ -385,6 +391,7 @@ class DesktopBatchTests(unittest.TestCase):
         self.assertEqual([presets.itemText(i) for i in range(presets.count())], ["Studio"])
         self.assertEqual(presets.currentIndex(), -1)
         self.assertEqual(app.config.scaling.upscale, "nearest")
+        self.assertEqual(app.config.scaling.downscale, "area")
         card = window.pipeline_page.stage_cards[stage_id]
         self.assertIn("MODEL_MISSING", card.findChild(QLabel, "stageStatus").text())
         self.assertIn("empty models", window.pipeline_page.details.toPlainText())

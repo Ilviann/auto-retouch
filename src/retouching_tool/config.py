@@ -8,7 +8,11 @@ from .json_io import read_json
 
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 LOG_LIMITS = {"max_file_mb": 1024, "max_total_mb": 10240, "retention_days": 3650}
-SCALING_METHODS = ("bilinear", "nearest")
+_COMMON_FILTERS = ("bilinear", "nearest", "bicubic", "mitchell", "lanczos2", "lanczos3")
+SCALING_METHODS = {
+    "downscale": (*_COMMON_FILTERS, "area", "gaussian"),
+    "upscale": (*_COMMON_FILTERS, "bicubic_smoother", "catmull_rom"),
+}
 
 
 @dataclass(frozen=True)
@@ -99,7 +103,7 @@ def parse_config(path: Path, data, *, defaults=False, app_root=None) -> AppConfi
     scaling_data = data.get("scaling", {})
     _keys(scaling_data, ["downscale", "upscale"], "scaling")
     scaling = ScalingSettings(**scaling_data)
-    for direction in ("downscale", "upscale"):
-        if getattr(scaling, direction) not in SCALING_METHODS:
-            raise RetouchingError("CONFIG_INVALID", f"scaling.{direction} must be one of {', '.join(SCALING_METHODS)}")
+    for direction, choices in SCALING_METHODS.items():
+        if getattr(scaling, direction) not in choices:
+            raise RetouchingError("CONFIG_INVALID", f"scaling.{direction} must be one of {', '.join(choices)}")
     return AppConfig(path, **resolved, logging=logging_settings, using_defaults=defaults, folders=folders, scaling=scaling)

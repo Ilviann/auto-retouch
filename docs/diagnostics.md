@@ -39,6 +39,12 @@ publication. JPEG XL, PNG, TIFF and BMP use `OUTPUT_JXL_VERIFIED`,
 These events record encoder options and the metadata policy. Failed cleanup has its own event. See
 [JPEG verification](verification/jpeg-boundary.md).
 
+`SCALING_SESSION_READY` records each new scaling graph's method, input and
+output dimensions, precision, scaling provider and registered providers. The
+model backend can differ from the scaling provider. Graph construction or
+execution errors raise `SCALING_FAILED`. The stage logs the chained device
+error under `STAGE_PROCESS_FAILED` with the image and job or preview context.
+
 Batch preparation records header and scan failures with the index ID, source path
 and image ID where applicable. It reports invalid or changed paths, conflicts and
 write-probe failures with tracebacks, and includes the job ID when supplied.

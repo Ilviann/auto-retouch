@@ -283,6 +283,12 @@ The execution layer supplies logging context for each operation instance and
 attempt. Operations emit meaningful codes/messages and propagate technical causes;
 the shared diagnostics service handles persistence, presentation, and throttling.
 
+Image resizing shares pixel coordinates and filter weights across NumPy,
+PyTorch and ONNX. A stage may cache one weight-free ONNX graph per direction
+for [measured workloads](verification/scaling.md). It frees both on release.
+The host supplies the prepared ONNX provider independently of the stage's
+model device. Internal PyTorch tensors stay on their prepared device.
+
 Stage output is an image state containing pixels or their artifact reference,
 immutable source metadata, and typed/versioned context with auxiliary artifacts
 such as masks. A stage may change pixels, context, or both. Context-only stages

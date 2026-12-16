@@ -124,6 +124,32 @@ class IatExposureTests(unittest.TestCase):
         expected[:, 128:] -= .1
         np.testing.assert_allclose(result.pixels, expected, atol=2e-7)
 
+    def test_smoother_keeps_negative_corrections_and_native_texture(self):
+        source = np.random.default_rng(42).uniform(.35, .75, (181, 309, 3)).astype(np.float32)
+        def darken(tensor):
+            linear = ((tensor + .055) / 1.055)**2.4
+            return 1.055 * (linear - .15)**(1/2.4) - .055
+        with self.fake_model(darken), self.session(analysis_size=128, downscale="area", upscale="bicubic_smoother") as session:
+            result = session.process(ImageState.from_pixels(source, SourceMetadata("photo")), image_id="photo")
+        np.testing.assert_allclose(result.pixels, source - .15, atol=4e-7)
+
+    def test_scaling_device_failure_propagates_with_cause_and_image_context(self):
+        source = np.random.default_rng(17).random((129, 185, 3), dtype=np.float32)
+        error = RuntimeError("Device failure during resize")
+        with (self.fake_model(lambda tensor: tensor),
+              patch("retouching_tool.operations.scale_graph.use_onnx", return_value=True),
+              patch("retouching_tool.operations.scale_graph.open_session", side_effect=error),
+              self.session(analysis_size=128, downscale="area") as session):
+            with self.assertRaises(RetouchingError) as caught:
+                session.process(ImageState.from_pixels(source, SourceMetadata("photo")), image_id="photo")
+            self.assertEqual(caught.exception.code, "SCALING_FAILED")
+            self.assertIs(caught.exception.__cause__, error)
+            event = self.log.emit.call_args
+            self.assertEqual(event.args[0], "STAGE_PROCESS_FAILED")
+            self.assertTrue(event.kwargs["exc_info"])
+            self.assertEqual((event.kwargs["job_id"], event.kwargs["stage_instance_id"], event.kwargs["image_id"]),
+                             ("job", self.stage.id, "photo"))
+
     def test_invalid_output_and_provider_failure_preserve_diagnostics(self):
         state = ImageState.from_pixels(np.zeros((1, 1, 3), np.float32), SourceMetadata("photo"))
         def fail(_):

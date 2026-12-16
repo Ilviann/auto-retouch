@@ -1,14 +1,16 @@
 """Input geometry and compositing for the Alibaba skin-retouching adapter."""
 
 from dataclasses import dataclass, replace
+from functools import partial
 
-from ..errors import ResizeApprovalRequired, RetouchingError
 from ..config import ScalingSettings
+from ..errors import ResizeApprovalRequired, RetouchingError
 from ..imaging.scaling import fit_longest_side, resize_rgb
 from ..pipeline.assets import ModelFile, ModelManifest
 from ..pipeline.definition import BooleanParameter, MaskTargetParameter, OperationDescriptor, Parameter, ResizeLimit, SCALING_PARAMETERS
 from ..pipeline.image_state import EXPOSED_SKIN, FACE_REGIONS, FaceRegion, ImageState
 from ..imaging.skin_matte import blend_skin
+from .scale_graph import StageScaler
 
 MAX_INPUT_SIDE = 5000
 DOWNLOAD = ("https://www.modelscope.ai/models/iic/cv_unet_skin_retouching_torch/resolve/"
@@ -34,12 +36,17 @@ DESCRIPTOR = OperationDescriptor("retouch.alibaba_skin", 1, "Alibaba skin retouc
 
 SMOOTHING_MODEL = replace(MODEL, ref="alibaba-skin-tone-smoothing", files=(MODEL.files[0],))
 BLEMISH_MODEL = replace(MODEL, ref="alibaba-blemish-cleanup", files=(MODEL.files[1],))
+PRESERVE_DETAIL = BooleanParameter(
+    "preserve_detail", "Preserve fine detail when resizing", False,
+    help_text=f"For inputs over {MAX_INPUT_SIDE:,} pixels on the longest side, enlarge only the correction. "
+              "This keeps original texture but can also retain small blemishes.")
 SMOOTHING = replace(DESCRIPTOR, operation="retouch.alibaba_skin_tone_smoothing",
-                    parameters=(*DESCRIPTOR.parameters, MaskTargetParameter(
+                    parameters=(*DESCRIPTOR.parameters, PRESERVE_DETAIL, MaskTargetParameter(
                         "use_exposed_skin", "Target exposed skin", False, mask=EXPOSED_SKIN)),
                     title="Skin tone smoothing (Alibaba)", model_refs=(SMOOTHING_MODEL.ref,),
     description="Smooth variations in skin tone using face rectangles, the skin mask or the full image.")
 BLEMISH = replace(DESCRIPTOR, operation="retouch.alibaba_blemish_cleanup",
+                  parameters=(*DESCRIPTOR.parameters, PRESERVE_DETAIL),
                   title="Blemish cleanup (Alibaba)", model_refs=(BLEMISH_MODEL.ref,),
     description="Clean up local blemishes on detected faces or the full image.")
 
@@ -94,8 +101,8 @@ class FaceCrop:
             raise RetouchingError("FACE_REGION_INVALID", "Supply a boolean face mask aligned to its crop.")
 
 
-def retouch_regions(pixels, face_crops, *, methods, resize_approved, infer, emit, stage_id=None,
-                   title=DESCRIPTOR.title):
+def retouch_regions(pixels, face_crops, *, resize_approved, infer, emit, stage_id=None,
+                   title=DESCRIPTOR.title, preserve_detail=False, methods=ScalingSettings(), resize=None):
     """Run a linear-RGB crop processor against full resolution or validated upstream regions.
 
     The caller owns the model and supplies the stage-scoped approval and diagnostic emitter.
@@ -103,6 +110,8 @@ def retouch_regions(pixels, face_crops, *, methods, resize_approved, infer, emit
     """
     import numpy as np
 
+    if resize is None:
+        resize = partial(resize_rgb, methods=methods)
     height, width = pixels.shape[:2]
     crops = (FaceCrop(0, 0, width, height),) if face_crops is None else tuple(face_crops)
     if not crops:
@@ -112,7 +121,8 @@ def retouch_regions(pixels, face_crops, *, methods, resize_approved, infer, emit
         crop.validate(width, height)
     for index, crop in enumerate(crops):
         if crop.processing_size != crop.size:
-            details = dict(region_index=index, input_size=crop.size, processing_size=crop.processing_size)
+            details = dict(region_index=index, input_size=crop.size, processing_size=crop.processing_size,
+                           preserve_detail=preserve_detail)
             message = (f"{title}: resize {crop.size[0]} × {crop.size[1]} to {crop.processing_size[0]} × "
                        f"{crop.processing_size[1]} for retouching and restore the original dimensions. "
                        "Fine detail may be lost.")
@@ -126,7 +136,7 @@ def retouch_regions(pixels, face_crops, *, methods, resize_approved, infer, emit
         area = (slice(crop.top, crop.bottom), slice(crop.left, crop.right))
         source = pixels[area]
         reduced = crop.processing_size != crop.size
-        model_input = resize_rgb(source, crop.processing_size, methods) if reduced else source
+        model_input = resize(source, crop.processing_size) if reduced else source
         edited = infer(model_input)
         if not isinstance(edited, np.ndarray) or edited.shape != model_input.shape or edited.dtype != np.float32:
             raise RetouchingError("AI_MODEL_CONTRACT_INVALID", "Expected a float32 RGB result matching the input crop.")
@@ -135,7 +145,14 @@ def retouch_regions(pixels, face_crops, *, methods, resize_approved, infer, emit
             if not np.isfinite(strip).all() or strip.min() < 0 or strip.max() > 1:
                 raise RetouchingError("AI_MODEL_CONTRACT_INVALID", "Retouching returned invalid RGB samples.")
         if reduced:
-            edited = resize_rgb(edited, crop.size, methods)
+            if preserve_detail:
+                # The reduced input is owned by this crop. Reuse it for signed linear RGB changes.
+                np.subtract(edited, model_input, out=model_input)
+                edited = resize(model_input, crop.size, signed=True)
+                np.add(edited, source, out=edited)
+                np.clip(edited, 0, 1, out=edited)
+            else:
+                edited = resize(edited, crop.size)
         if output is None:
             return edited
         if crop.mask is None:
@@ -163,8 +180,8 @@ class AlibabaSkin:
         self.strength = stage.parameter("strength")
         self.use_face_rects = stage.parameter("use_face_rects")
         self.mask_target = descriptor.selected_mask(stage)
-        params = stage.portable_parameters()
-        self.methods = ScalingSettings(**{key: params[key] for key in ("downscale", "upscale") if key in params})
+        self.preserve_detail = stage.portable_parameters().get("preserve_detail", False)
+        self.scaler = StageScaler(stage)
         self.networks = None
 
     def prepare(self, runtime):
@@ -201,9 +218,10 @@ class AlibabaSkin:
                           target="face_regions" if crops is not None else target,
                           use_face_rects=self.use_face_rects and mask is None, region_count=1 if crops is None else len(crops))
         try:
-            pixels = retouch_regions(state.pixels, crops, methods=self.methods,
+            pixels = retouch_regions(state.pixels, crops, resize=partial(self.scaler.resize, self.runtime),
+                                     preserve_detail=self.preserve_detail,
                                      resize_approved=self.runtime.resize_approved,
-                                     infer=lambda rgb: self.networks.apply(rgb, self.methods, self.strength),
+                                     infer=lambda rgb: self.networks.apply(rgb, self.scaler.methods, self.strength),
                                      emit=self.runtime.emit, stage_id=self.runtime.stage.id, title=self.descriptor.title)
             if mask is not None:
                 pixels = blend_skin(state.pixels, pixels, mask)
@@ -218,6 +236,7 @@ class AlibabaSkin:
                                       geometry_revision=state.geometry_revision)
 
     def release(self):
+        self.scaler.release()
         release_cuda = self.networks is not None and self.runtime.backend == "cuda"
         self.networks = None
         self.runtime = None

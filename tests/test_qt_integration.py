@@ -18,7 +18,7 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QLabel, QLineEdit, QPlainTextEdit, QSlider,
-    QMessageBox, QSpinBox,
+    QMessageBox, QSpinBox, QStyle, QStyleOptionComboBox,
 )
 from PySide6.QtGui import QAction, QFont, QFontDatabase, QFontMetrics
 from retouching_tool.application.contracts import StartupSnapshot
@@ -26,7 +26,7 @@ from retouching_tool.application.pipeline_service import PipelineService
 from retouching_tool.application.preview import DisplayImage, PicturePreview
 from retouching_tool.application.service import ApplicationService
 from retouching_tool.cli import LaunchOptions
-from retouching_tool.config import load_config
+from retouching_tool.config import SCALING_METHODS, ScalingSettings, load_config
 from retouching_tool.diagnostics.service import Diagnostics
 from retouching_tool.operations.alibaba_skin import BLEMISH, BLEMISH_MODEL, SMOOTHING, SMOOTHING_MODEL
 from retouching_tool.operations.face_detection import DESCRIPTOR as DETECTOR, MODEL as DETECTOR_MODEL
@@ -46,6 +46,62 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class QtIntegrationTests(unittest.TestCase):
+    def test_scaling_help_tracks_defaults_overrides_and_reverted_preview(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as resources:
+            root = Path(tmp)
+            log = Diagnostics(root / "logs", console=io.StringIO())
+            resources.callback(log.close)
+            editor = PipelineService(root, "directml", log, scaling=ScalingSettings("area", "mitchell"))
+            stage = editor.add_operation(IAT.operation, 1, model_ref=IAT_MODEL.ref).stages[0].stage
+            snapshot = StartupSnapshot((), "Pipeline", "test", "directml", root, root, root, ())
+            window = MainWindow(snapshot, editor)
+            resources.callback(self.app.sendPostedEvents, window, QEvent.Type.DeferredDelete)
+            resources.callback(window.deleteLater)
+            resources.callback(self.close_window, window)
+            card = window.pipeline_page.stage_cards[stage.id]
+            card.expand.setChecked(True)
+            for name, choices in SCALING_METHODS.items():
+                control = card.parameters[name]
+                self.assertEqual([control.itemData(i) for i in range(control.count())], ["inherit", *choices])
+                for i in range(control.count()):
+                    hint = control.itemData(i, Qt.ItemDataRole.ToolTipRole)
+                    self.assertTrue(hint)
+                    self.assertEqual(control.itemData(i, Qt.ItemDataRole.AccessibleDescriptionRole), hint)
+            down = card.parameters["downscale"]
+            self.assertIn("Area averaging", down.hint.text())
+            editor.scaling = ScalingSettings("gaussian", "catmull_rom")
+            window.pipeline_page._refresh_cards()
+            self.assertIn("Gaussian", down.hint.text())
+            down.setValue("bicubic")
+            down.activated.emit(down.currentIndex())
+            self.assertIn("hair", down.hint.text())
+            stage = editor.status.stages[0].stage
+            self.assertEqual(stage.portable_parameters()["downscale"], "bicubic")
+            dialog = StagePreviewWindow(window, stage, IAT, "fixture", through_stage=True, submit=None,
+                                        save=None, scaling=editor.scaling)
+            dialog.show()
+            self.app.processEvents()
+            for name in SCALING_METHODS:
+                combo = dialog._controls[name]
+                option = QStyleOptionComboBox()
+                combo.initStyleOption(option)
+                field = combo.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
+                                                      QStyle.SubControl.SC_ComboBoxEditField, combo)
+                for i in range(combo.count()):
+                    self.assertLessEqual(combo.fontMetrics().horizontalAdvance(combo.itemText(i)), field.width())
+            up = dialog._controls["upscale"]
+            self.assertIn("Catmull", up.hint.text())
+            up.setValue("lanczos3")
+            self.assertIn("Ripples", up.hint.text())
+            self.assertIn("Preview changes", up.toolTip())
+            self.assertEqual(dialog._draft["upscale"], "lanczos3")
+            with patch.object(dialog, "_preview_changes"):
+                dialog.revert.click()
+            self.assertIn("Catmull", up.hint.text())
+            self.assertEqual(up.value(), "inherit")
+            dialog.hide()
+            dialog.deleteLater()
+
     def test_iat_card_identifies_both_files_and_recovers_off(self):
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as resources:
             root = Path(tmp)
@@ -585,6 +641,12 @@ class QtIntegrationTests(unittest.TestCase):
             self.assertEqual(optional.text(), "areas:face · optional")
             checkbox = card.findChild(QCheckBox, "parameter-use_face_rects")
             self.assertTrue(checkbox.isChecked())
+            detail = card.parameters["preserve_detail"]
+            self.assertFalse(detail.isChecked())
+            self.assertIn("blemishes", detail.toolTip())
+            detail.click()
+            self.assertTrue(editor.status.stages[0].stage.parameter("preserve_detail"))
+            detail.click()
             checkbox.click()
             self.app.processEvents()
             self.assertIs(editor.status.stages[0].stage.parameter("use_face_rects"), False)

@@ -82,6 +82,8 @@ class FloatGraph:
         indices = [self._constant(tuple(items)) for items in (starts, ends, axes)]
         return self.op("Slice", source, *indices)
 
-    def encode(self, name, inputs, output, shape):
+    def encode(self, name, inputs, output, shape, *, tensors=None):
+        constants = [tensor for _, tensor in self.constants.values()]
+        constants.extend(initializer(key, values) for key, values in (tensors or {}).items())
         return model(name, self.nodes, [float_value(k, v) for k, v in inputs.items()],
-                     [float_value(output, shape)], [tensor for _, tensor in self.constants.values()])
+                     [float_value(output, shape)], constants)

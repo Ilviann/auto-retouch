@@ -2,13 +2,12 @@
 
 from dataclasses import replace
 
-from ..config import ScalingSettings
 from ..errors import RetouchingError
-from ..imaging.scaling import resize_rgb
 from ..pipeline.assets import ModelFile, ModelManifest
 from ..pipeline.definition import OperationDescriptor, SCALING_PARAMETERS
 from ..pipeline.image_state import EXPOSED_SKIN, ContextEntry, ExposedSkinMask
 from .onnx_session import open_session
+from .scale_graph import StageScaler
 
 
 PUBLISHER = "https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX"
@@ -29,7 +28,7 @@ SIZE = 256
 class ExposedSkin:
     def __init__(self, stage):
         self.stage = stage
-        self.methods = ScalingSettings(**stage.portable_parameters())
+        self.scaler = StageScaler(stage)
         self.session = None
 
     def prepare(self, runtime):
@@ -47,7 +46,7 @@ class ExposedSkin:
     def process(self, state):
         import numpy as np
 
-        rgb = resize_rgb(state.pixels, (SIZE, SIZE), self.methods, encode_srgb=True)
+        rgb = self.scaler.resize(self.runtime, state.pixels, (SIZE, SIZE), encode_srgb=True)
         try:
             scores, = self.session.run(["Identity"], {"input_29": rgb[None]})
         except Exception as exc:
@@ -71,5 +70,6 @@ class ExposedSkin:
         return replace(state, context=tuple(e for e in state.context if e.spec.key != EXPOSED_SKIN.key) + (entry,))
 
     def release(self):
+        self.scaler.release()
         self.session = None
         self.runtime = None

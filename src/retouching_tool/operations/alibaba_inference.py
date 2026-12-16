@@ -1,7 +1,28 @@
 """PyTorch inference for the three networks in Alibaba's two skin-retouching checkpoints."""
 
 from ..errors import RetouchingError
-from ..imaging.scaling import resize_rgb
+from ..imaging.scaling import filter_axis, resize_rgb
+
+
+def _filter_tensor(image, axis, target, method):
+    """Keep the image and all weighted sums on the prepared PyTorch device."""
+    import torch
+
+    lines = image.movedim(axis, 0).contiguous()
+    indices, weights = filter_axis(len(lines), target, method)
+    indices = torch.from_numpy(indices).to(image.device)
+    weights = torch.from_numpy(weights).to(image.device)
+    result = image.new_empty((target, *lines.shape[1:]))
+    # Bound gathered RGB samples even for a 5,000-pixel region.
+    taps = weights.shape[1]
+    samples = lines[0].numel()
+    block = max(1, 4_194_304 // (samples * taps))
+    for start in range(0, target, block):
+        part = slice(start, start + block)
+        values = lines.index_select(0, indices[part].flatten()).view(-1, taps, samples)
+        # One small weighted sum per output line, batched over the strip.
+        torch.bmm(weights[part, None], values, out=result[part].view(-1, 1, samples))
+    return result.movedim(0, axis)
 
 
 def _sample(image, size, methods, *, align_corners=False):
@@ -11,14 +32,24 @@ def _sample(image, size, methods, *, align_corners=False):
     modes = [methods.downscale if target < source else methods.upscale
              for source, target in zip(current, size, strict=True)]
 
-    def sample(tensor, shape, mode):
-        if mode == "nearest":
-            return F.interpolate(tensor, shape, mode="nearest-exact")
-        return F.interpolate(tensor, shape, mode="bilinear", align_corners=align_corners)
+    # Retain the publisher's corner convention for the original bilinear detector input.
+    if modes[0] == modes[1] == "nearest":
+        return F.interpolate(image, size, mode="nearest-exact")
+    if modes[0] == modes[1] == "bilinear":
+        return F.interpolate(image, size, mode="bilinear", align_corners=align_corners)
 
-    if modes[0] == modes[1]:
-        return sample(image, size, modes[0])
-    return sample(sample(image, (size[0], current[1]), modes[0]), size, modes[1])
+    for axis in sorted((0, 1), key=lambda i: size[i] / current[i]):
+        if size[axis] == current[axis]:
+            continue
+        shape = list(image.shape[-2:])
+        shape[axis] = size[axis]
+        if modes[axis] == "nearest":
+            image = F.interpolate(image, shape, mode="nearest-exact")
+        elif modes[axis] == "bilinear":
+            image = F.interpolate(image, shape, mode="bilinear", align_corners=align_corners)
+        else:
+            image = _filter_tensor(image, axis + 2, size[axis], modes[axis])
+    return image
 
 
 class SkinNetworks:
@@ -47,7 +78,7 @@ class SkinNetworks:
         import torch
         import torch.nn.functional as F
 
-        detection = self.detector(_sample(roi, (768, 768), methods, align_corners=True)).sigmoid()
+        detection = self.detector(_sample(roi, (768, 768), methods, align_corners=True).clamp(-1, 1)).sigmoid()
         if not detection.isfinite().all():
             raise RetouchingError("AI_MODEL_CONTRACT_INVALID", "Alibaba returned invalid blemish probabilities.")
         weight = torch.where(detection < .35, 0., torch.where(detection >= .5, 1., detection))
@@ -58,12 +89,12 @@ class SkinNetworks:
         import torch.nn.functional as F
 
         size = roi.shape[-2:]
-        gain = self.generator(_sample(roi, (512, 512), methods))
+        gain = self.generator(_sample(roi, (512, 512), methods).clamp(-1, 1))
         # The publisher feathers the gain towards neutral over the outer 4% of the crop.
         axis = torch.arange(500, dtype=roi.dtype, device=roi.device)
         ramp = torch.minimum(axis, 500 - axis).div_(20).clamp_(0, 1)
         feather = torch.minimum(ramp[:, None], ramp[None, :])[None, None]
-        return _sample(gain, size, methods), F.interpolate(feather, size, mode="bilinear", align_corners=False)
+        return _sample(gain, size, methods).clamp_(0, 1), F.interpolate(feather, size, mode="bilinear", align_corners=False)
 
     def apply(self, pixels, methods, strength):
         import torch

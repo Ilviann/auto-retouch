@@ -258,6 +258,10 @@ The default file is `<app-root>\config.json`, with a versioned
 ```json
 {
   "schema_version": 1,
+  "scaling": {
+    "downscale": "bilinear",
+    "upscale": "bilinear"
+  },
   "paths": {
     "checkpoints": "./models",
     "temporary": "./.work",
@@ -273,6 +277,9 @@ The default file is `<app-root>\config.json`, with a versioned
 }
 ```
 
+- `scaling.downscale` and `scaling.upscale` are optional. Both default to
+  `bilinear`. See [the methods available in each direction](pipeline.md#processing-scale-settings).
+  They apply to new previews and jobs. Provider selection remains setup-only.
 - `paths.checkpoints` locates the model files. Its default is `./models`, and
   existing explicit paths continue to take precedence.
 - `paths.temporary` is the root for app-owned per-job scratch/cache directories.

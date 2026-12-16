@@ -133,6 +133,8 @@ class PersonForegroundTests(unittest.TestCase):
     def test_batch_session_ownership_and_staged_mask_recovery(self):
         self.install_test_asset()
         first, second = self.add_stage().stage, self.add_stage().stage
+        self.editor.set_parameter(first.id, "upscale", "bicubic_smoother")
+        self.editor.set_parameter(second.id, "upscale", "lanczos3")
         jobs = self.app.job_service
         seq = self.create("sequential", "seq")
         staged = self.create("staged", "staged")
@@ -140,6 +142,8 @@ class PersonForegroundTests(unittest.TestCase):
         masks = []
 
         def inspect(operation, state):
+            self.assertEqual(operation.scaler.methods.upscale,
+                             "bicubic_smoother" if operation.stage.id == first.id else "lanczos3")
             if operation.stage.id == second.id:
                 entry = state.entry(PERSON_FOREGROUND.key)
                 self.assertEqual(entry.producer_id, first.id)
@@ -162,6 +166,7 @@ class PersonForegroundTests(unittest.TestCase):
             with patch.object(JobJournal, "commit_stage", pause_at_first_checkpoint):
                 paused = jobs.run(staged, control=control)
             self.assertEqual(paused.status, "paused")
+            self.editor.set_parameter(first.id, "upscale", "nearest")
             self.assertEqual((len(sessions), len(runs)), (5, 5))
             self.assertTrue(all(session() is None for session in sessions))
             staged_result = jobs.run(staged)

@@ -375,7 +375,7 @@ class PreviewService:
     def _process_stage(self, state, stage, runtime, resize_approvals):
         stage_runtime = StageRuntime(runtime.diagnostics, self.editor.stage_backend(stage), self.editor.checkpoints,
                                      None, stage, runtime.image_id, preview_request_id=runtime.preview_request_id,
-                                     resize_approved=stage.id in resize_approvals)
+                                     resize_approved=stage.id in resize_approvals, onnx_backend=self.editor.backend)
         with StageSession(self.editor.registry, self.editor.catalog, stage_runtime) as session:
             return session.process(state, image_id=runtime.image_id)
 

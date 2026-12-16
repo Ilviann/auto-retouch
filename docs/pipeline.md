@@ -149,14 +149,41 @@ and temporary folders, source launch options, and explicit-pipeline precedence.
 
 ## Processing scale settings
 
-The Settings dialog has independent downscaling and upscaling defaults. Both
-offer bilinear and nearest-neighbor interpolation. Bilinear retains the
-original PP-HumanSeg sampler behavior. The Person foreground stage exposes
-both settings on its card and in stage preview, each with a **Use app setting**
-choice. When one axis shrinks and the other grows, each uses its own method.
+**Settings → Image scaling** has separate defaults for reducing and enlarging
+images. Both start at **Bilinear**. A stage card or stage preview can override
+either choice. **Use app setting** shows the effective method beneath the
+control. The hint and menu tooltips describe the benefit and trade-off.
+
+| Method | Direction | JSON value | What to look for |
+| --- | --- | --- | --- |
+| Bilinear | Both | `bilinear` | Smooth transitions. Fine edges may soften. |
+| Nearest neighbor | Both | `nearest` | Preserves individual samples. Can produce jagged edges. |
+| Bicubic | Both | `bicubic` | Crisp edges with possible halos. |
+| Mitchell–Netravali | Both | `mitchell` | Restrained halos with a little softening. |
+| Lanczos 2 | Both | `lanczos2` | Fewer halos and slightly softer texture than Lanczos 3. |
+| Lanczos 3 | Both | `lanczos3` | Fine texture with possible ripples along sharp edges. |
+| Area averaging | Reduce | `area` | Averages pixel coverage to reduce moiré. Can soften detail. |
+| Gaussian | Reduce | `gaussian` | Suppresses noise and moiré. Blurs texture. |
+| Bicubic smoother | Enlarge | `bicubic_smoother` | Gradual changes in correction maps. Can blur boundaries. |
+| Catmull–Rom | Enlarge | `catmull_rom` | Distinct fine lines. May accentuate noise. |
+
+When one axis shrinks and the other grows, each uses its own method. An
+unchanged axis keeps its samples. The new reduction filters account for the
+size of each output pixel. Area uses fractional source-pixel overlap. The
+others widen their kernels for reductions. The samplers use float32 RGB and
+extend boundary pixels at the image edge. Model inputs that require sRGB are
+encoded before sampling. Signed correction maps retain negative values until
+the correction has been applied to the original.
+
+The cubic filters use the Mitchell–Netravali family with (B, C) values of
+(0, 0.75) for Bicubic, (1, 0) for Bicubic smoother, (1/3, 1/3) for
+Mitchell–Netravali and (0, 0.5) for Catmull–Rom. Gaussian uses a standard
+deviation of half an output pixel and a radius of two output pixels.
+Lanczos 2 and 3 use the corresponding window radii. See [ONNX selection
+and numerical checks](verification/scaling.md).
 
 Portable pipelines store explicit overrides in the stage parameters and omit
-inherited filters. Existing pipeline files inherit both. Each preview resolves
+inherited filters. A missing setting inherits the app choice. Each preview resolves
 the current choices and new jobs store the effective values in their frozen
 pipelines. Existing job snapshots with omitted methods replay bilinear sampling.
 The choice of image filter is independent of the model's required tensor shape.
@@ -164,7 +191,10 @@ Categorical masks need label-preserving sampling when mapped between grids.
 
 The two Alibaba stages apply their respective effective filters when resizing
 RGB inputs and predicted smoothing maps. The blemish mask uses the publisher's
-nearest-neighbor mapping. Resize consent belongs to a preview or a frozen job
+nearest-neighbor mapping. **Preserve fine detail when resizing** applies only
+to approved reductions over 5,000 pixels. It enlarges the edit and adds it to
+the original crop. The default is off and omitted from JSON. Enabling it saves
+`preserve_detail: true`. Resize consent belongs to a preview or a frozen job
 stage and is independent of the portable pipeline.
 
 ## Stage controls and model availability

@@ -498,7 +498,7 @@ class JobService:
             for stage in job.pipeline.stages:
                 if stage.enabled:
                     device = job.stage_backend(self.pipeline.registry, stage)
-                    stage_runtime = StageRuntime(log, device, job.checkpoints, job.job_id, stage,
+                    stage_runtime = StageRuntime(log, device, job.checkpoints, job.job_id, stage, onnx_backend=job.backend,
                                                  image_id=item.image_id, attempt=attempt, resize_approved=stage.id in job.resize_approvals)
                     with StageSession(self.pipeline.registry, self.pipeline.catalog, stage_runtime) as session:
                         state = session.process(state, image_id=item.image_id, attempt=attempt)

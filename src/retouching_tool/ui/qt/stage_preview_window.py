@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (QBoxLayout, QDialog, QFormLayout, QFrame, QLabel,
                                QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from ...application.preview import StagePreviewMode
+from ...config import ScalingSettings
 from ...errors import ResizeApprovalRequired, RetouchingError
 from ...pipeline.definition import BooleanParameter, MaskTargetParameter
 from ...pipeline.image_state import FACE_REGIONS
@@ -12,7 +13,7 @@ from .controls import Choices, primary, title
 from .editor_task import editor_command
 from .icons import IconLabel, icon
 from .picture_window import PhotoActions, PictureComparison, RenderProgressDialog, preview_footer, statistics_text
-from .stage_card import ChoiceControl, parameter_control, populate_parameter_form, update_choice_dependents
+from .stage_card import ChoiceControl, ScalingControl, parameter_control, populate_parameter_form, update_choice_dependents
 
 
 def confirm_resize(parent, message):
@@ -27,7 +28,7 @@ class StagePreviewWindow(QDialog):
     scope_requested = Signal()
 
     def __init__(self, parent, stage, descriptor, filename, *, through_stage, submit, save, neutral_settings=None,
-                 guide=None, photo_id=None, stage_number=None):
+                 guide=None, photo_id=None, stage_number=None, scaling=ScalingSettings()):
         super().__init__(parent, objectName="stagePreviewWindow")
         self.setWindowModality(Qt.WindowModality.WindowModal)
         self.resize(1240, 790)
@@ -113,10 +114,17 @@ class StagePreviewWindow(QDialog):
                 self._controls[parameter.name] = control
                 control.setValue(self._original[parameter.name])
                 self._initial[parameter.name] = control.value()
-                control.setMinimumWidth(max(control.minimumWidth(), 95))
+                # Let the form wrap long rows at the styled combo's full text width.
+                if not isinstance(control, ScalingControl):
+                    control.setMinimumWidth(max(control.minimumWidth(), 95))
                 hint = ("Updates the preview automatically." if parameter.preview_on_change
                         else "Select Preview changes to update the preview.")
-                control.setToolTip(hint)
+                if isinstance(control, ScalingControl):
+                    control.set_defaults(scaling, preview_hint=hint)
+                elif isinstance(parameter, BooleanParameter) and parameter.help_text:
+                    control.setToolTip(parameter.help_text + "\n" + hint)
+                else:
+                    control.setToolTip(hint)
                 signal = control.currentIndexChanged if isinstance(control, ChoiceControl) else control.valueChanged
                 signal.connect(lambda _, p=parameter, widget=control:
                                self._change(p, widget.value(), self._initial[p.name]))

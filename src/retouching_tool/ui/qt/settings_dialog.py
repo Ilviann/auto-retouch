@@ -67,10 +67,10 @@ class SettingsDialog(QDialog):
         scaling_form = QFormLayout(self.scaling_group)
         self.scaling = {}
         for name, title in (("downscale", "Downscaling"), ("upscale", "Upscaling")):
-            control = ScalingControl(objectName=f"default-{name}")
+            control = ScalingControl(name, objectName=f"default-{name}")
             control.setValue(getattr(config.scaling, name))
             self.scaling[name] = control
-            scaling_form.addRow(title, control)
+            control.add_to(scaling_form, title)
         layout.addWidget(self.scaling_group)
 
         self.log_group = QGroupBox("Logging")

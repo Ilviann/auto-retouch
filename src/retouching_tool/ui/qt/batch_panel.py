@@ -1159,7 +1159,7 @@ class BatchPanel(QWidget):
         # The guide is attached after construction so it always uses the current scope.
         self._stage_preview = dialog = StagePreviewWindow(
             self.window(), stage, descriptor, image.path.name, through_stage=through_stage, submit=submit,
-            stage_number=editor.status.stages.index(selected) + 1,
+            stage_number=editor.status.stages.index(selected) + 1, scaling=editor.scaling,
             neutral_settings=neutral if descriptor.neutral_picker else None,
             save=partial(editor.set_parameters, stage_id), photo_id=image.image_id)
         dialog._guide = guide

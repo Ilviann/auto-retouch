@@ -73,6 +73,7 @@ class StageRuntime:
     attempt: int = 1
     preview_request_id: str | None = None
     resize_approved: bool = False
+    onnx_backend: str | None = None  # Independent of the model device for PyTorch operations.
 
     def emit(self, code, message, *, level="INFO", exc_info=False, **details):
         self.diagnostics.emit(code, message, level=level, exc_info=exc_info, component="pipeline",

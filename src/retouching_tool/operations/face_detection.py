@@ -2,13 +2,12 @@
 
 from dataclasses import replace
 
-from ..config import ScalingSettings
 from ..errors import RetouchingError
-from ..imaging.scaling import resize_rgb
 from ..pipeline.assets import ModelFile, ModelManifest
 from ..pipeline.definition import IntegerParameter, OperationDescriptor, Parameter, SCALING_PARAMETERS
 from ..pipeline.image_state import FACE_REGIONS, ContextEntry, FaceRegion, FaceRegions
 from .onnx_session import open_session
+from .scale_graph import StageScaler
 
 
 MODEL = ModelManifest(
@@ -33,12 +32,12 @@ STRIDES = (8, 16, 32)
 OUTPUTS = tuple(f"{head}_{stride}" for stride in STRIDES for head in ("cls", "obj", "bbox"))
 
 
-def _input(state, methods):
+def _input(state, scaler, runtime):
     import numpy as np
 
     ratio = SIZE / max(state.width, state.height)
     size = (max(1, round(state.width * ratio)), max(1, round(state.height * ratio)))
-    rgb = resize_rgb(state.pixels, size, methods, encode_srgb=True)
+    rgb = scaler.resize(runtime, state.pixels, size, encode_srgb=True)
     tensor = np.zeros((1, 3, SIZE, SIZE), dtype=np.float32)
     tensor[0, :, :size[1], :size[0]] = rgb[:, :, ::-1].transpose(2, 0, 1) * 255
     return tensor, size
@@ -89,8 +88,7 @@ def _decode(outputs, size, original, threshold, expand_pixels):
 class FaceDetection:
     def __init__(self, stage):
         self.stage = stage
-        self.methods = ScalingSettings(**{k: v for k, v in stage.portable_parameters().items()
-                                          if k in ("downscale", "upscale")})
+        self.scaler = StageScaler(stage)
         self.session = None
 
     def prepare(self, runtime):
@@ -105,7 +103,7 @@ class FaceDetection:
                      registered_providers=self.session.get_providers())
 
     def process(self, state):
-        tensor, size = _input(state, self.methods)
+        tensor, size = _input(state, self.scaler, self.runtime)
         try:
             outputs = self.session.run(list(OUTPUTS), {self.input_name: tensor})
         except Exception as exc:
@@ -124,5 +122,6 @@ class FaceDetection:
         return replace(state, context=tuple(e for e in state.context if e.spec.key != FACE_REGIONS.key) + (entry,))
 
     def release(self):
+        self.scaler.release()
         self.session = None
         self.runtime = None

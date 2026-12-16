@@ -2,13 +2,12 @@
 
 from dataclasses import replace
 
-from ..config import ScalingSettings
 from ..errors import RetouchingError
-from ..imaging.scaling import resize_rgb
 from ..pipeline.assets import ModelFile, ModelManifest
 from ..pipeline.definition import OperationDescriptor, SCALING_PARAMETERS
 from ..pipeline.image_state import PERSON_FOREGROUND, ContextEntry, PersonForegroundMask
 from .onnx_session import open_session
+from .scale_graph import StageScaler
 
 MODEL = ModelManifest(
     "opencv-pphumanseg-2023mar", "2023mar-fp32",
@@ -27,18 +26,11 @@ MODEL_SIZE = 192
 SCORES = "save_infer_model/scale_0.tmp_1"
 
 
-def _model_input(pixels, methods=ScalingSettings()):
-    import numpy as np
-
-    rgb = resize_rgb(pixels, (MODEL_SIZE, MODEL_SIZE), methods, encode_srgb=True) * 2 - 1
-    return np.ascontiguousarray(rgb.transpose(2, 0, 1)[None, ...], dtype=np.float32)
-
-
 class PersonForeground:
     def __init__(self, stage):
         self.stage = stage
         # Pre-scaling job journals omit filters and must replay the original bilinear sampler.
-        self.methods = ScalingSettings(**stage.portable_parameters())
+        self.scaler = StageScaler(stage)
         self._session = None
 
     def prepare(self, runtime):
@@ -56,8 +48,10 @@ class PersonForeground:
     def process(self, state):
         import numpy as np
 
+        rgb = self.scaler.resize(self.runtime, state.pixels, (MODEL_SIZE, MODEL_SIZE), encode_srgb=True) * 2 - 1
+        tensor = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None, ...], dtype=np.float32)
         try:
-            scores, = self._session.run([SCORES], {self._input_name: _model_input(state.pixels, self.methods)})
+            scores, = self._session.run([SCORES], {self._input_name: tensor})
         except Exception as exc:
             raise RetouchingError("AI_INFERENCE_FAILED", "PP-HumanSeg could not process this image. "
                                   "Check the device memory and inference error details.") from exc
@@ -77,5 +71,6 @@ class PersonForeground:
         return replace(state, context=tuple(e for e in state.context if e.spec.key != PERSON_FOREGROUND.key) + (entry,))
 
     def release(self):
+        self.scaler.release()
         self._session = None
         self.runtime = None

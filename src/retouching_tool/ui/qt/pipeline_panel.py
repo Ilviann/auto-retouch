@@ -240,7 +240,8 @@ class PipelinePanel(QFrame):
             elif self.cards.indexOf(card) != index:
                 self.cards.removeWidget(card)
                 self.cards.insertWidget(index, card)
-            card.show_status(status, can_move_up=index > 0, can_move_down=index + 1 < len(stages))
+            card.show_status(status, can_move_up=index > 0, can_move_down=index + 1 < len(stages),
+                             scaling=self.service.scaling)
             card.show_summary(status, index + 1, stage.id in modified, self.service.guidance(stage.id))
             card.set_preview_available(self.preview_available)
         if self.reveal_stage in self.stage_cards:

@@ -91,7 +91,8 @@ class StagedRunner:
             return JpegRuntime(log, item.image_id, self.job.job_id, attempt=attempt)
         stage = self.stages[stage_index]
         return StageRuntime(log, self.job.stage_backend(self.registry, stage), self.job.checkpoints, self.job.job_id,
-                            stage, image_id=item.image_id, attempt=attempt, resize_approved=stage.id in self.job.resize_approvals)
+                            stage, image_id=item.image_id, attempt=attempt, onnx_backend=self.job.backend,
+                            resize_approved=stage.id in self.job.resize_approvals)
 
     def _store(self, item, row):
         store_id = row["store_id"]
@@ -203,7 +204,8 @@ class StagedRunner:
             else:
                 stage = self.stages[stage_index]
                 runtime = StageRuntime(self.service.diagnostics, self.job.stage_backend(self.registry, stage),
-                                       self.job.checkpoints, self.job.job_id, stage, resize_approved=stage.id in self.job.resize_approvals)
+                                       self.job.checkpoints, self.job.job_id, stage, onnx_backend=self.job.backend,
+                                       resize_approved=stage.id in self.job.resize_approvals)
                 with StageSession(self.registry, self.catalog, runtime) as session:
                     self._pass(candidates, stage_index, output, session=session)
 

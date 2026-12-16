@@ -61,3 +61,40 @@ class RetouchScalingTests(unittest.TestCase):
         np.testing.assert_array_equal(result[:, :, 0], [[1, 3], [2, 4], [4, 6], [5, 7]])
         result = resize_rgb(grid, (2, 4), ScalingSettings("bilinear", "nearest"))
         np.testing.assert_array_equal(result[:, :, 0], [[.5, 2.5], [.5, 2.5], [4.5, 6.5], [4.5, 6.5]])
+
+    def test_detail_mode_restores_signed_edits_without_resampling_native_texture(self):
+        source = np.random.default_rng(42).uniform(.15, .85, (9, 6100, 3)).astype(np.float32)
+        source.flags.writeable = False
+        crop = FaceCrop(25, 1, 6045, 8)
+        delta = np.array([-.125, 0, .125], np.float32)
+        for change in (np.zeros_like(delta), delta):
+            output = retouch_regions(source, (crop,), methods=ScalingSettings("area", "lanczos3"),
+                                     resize_approved=True, preserve_detail=True, infer=lambda pixels: pixels + change,
+                                     emit=lambda code, message, **fields: self.events.append((code, fields)))
+            expected = source.copy()
+            expected[1:8, 25:6045] += change
+            np.testing.assert_allclose(output, expected, atol=2e-7)
+            np.testing.assert_array_equal(output[:, :, 1], source[:, :, 1])
+            self.assertTrue(self.events[-1][1]["preserve_detail"])
+
+    def test_detail_mode_still_requires_consent_and_respects_mask_and_sdr_limits(self):
+        source = np.zeros((4, 6000, 3), dtype=np.float32)
+        source[:, 1::2] = 1
+        mask = np.ones(source.shape[:2], dtype=bool)
+        mask[:, 200:1200] = False
+        crop = FaceCrop.from_mask(mask)
+
+        def apply(approved, infer):
+            return retouch_regions(source, (crop,), methods=ScalingSettings("area", "lanczos3"),
+                                   resize_approved=approved, preserve_detail=True, infer=infer,
+                                   emit=lambda code, message, **fields: self.events.append((code, fields)))
+
+        with self.assertRaises(RetouchingError) as caught:
+            apply(False, lambda _: self.fail("Inference must wait for resize approval"))
+        self.assertEqual(caught.exception.code, "RETOUCH_RESIZE_APPROVAL_REQUIRED")
+        for infer in (np.zeros_like, np.ones_like):
+            result = apply(True, infer)
+            self.assertTrue((result[mask] != source[mask]).any())
+            np.testing.assert_array_equal(result[~mask], source[~mask])
+            self.assertGreaterEqual(result.min(), 0)
+            self.assertLessEqual(result.max(), 1)

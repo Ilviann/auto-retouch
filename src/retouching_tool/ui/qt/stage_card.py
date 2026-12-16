@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QToolButton, QVBoxLayout, QWidget,
 )
 
-from ...config import SCALING_METHODS
+from ...config import SCALING_METHODS, ScalingSettings
 from ...pipeline.definition import BLEND, BLEND_MODE, BooleanParameter, ChoiceParameter, IntegerParameter, MaskTargetParameter, Parameter, ScalingParameter
 from ...pipeline.image_state import EXPOSED_SKIN, FACE_REGIONS, FACIAL_FEATURES, PERSON_FOREGROUND
 from .icons import icon
@@ -35,15 +35,62 @@ class ChoiceControl(QComboBox):
         self.setCurrentIndex(self.findData(method))
 
 
-class ScalingControl(ChoiceControl):
-    """Keep portable filter names independent of their display labels."""
+_FILTERS = {
+    "bilinear": ("Bilinear", "Smooth transitions. Fine edges may soften."),
+    "nearest": ("Nearest neighbor", "Keeps individual samples. Edges can look jagged."),
+    "area": ("Area averaging", "Reduces moiré in fabric. Fine texture may soften."),
+    "bicubic": ("Bicubic", "Keeps edges crisp. Halos may appear around hair."),
+    "bicubic_smoother": ("Bicubic smoother", "Smooths gradual tone changes. Edges may blur."),
+    "mitchell": ("Mitchell–Netravali", "Limits halos. Softens some fine detail."),
+    "catmull_rom": ("Catmull–Rom", "Keeps fine lines distinct. Can accentuate noise."),
+    "lanczos2": ("Lanczos 2", "Fewer halos than Lanczos 3. Slightly softer texture."),
+    "lanczos3": ("Lanczos 3", "Retains fine texture. Ripples can appear near sharp edges."),
+    "gaussian": ("Gaussian", "Suppresses noise and moiré. Blurs fine detail."),
+}
 
-    def __init__(self, *, inherit=False, **kwargs):
+
+class ScalingControl(ChoiceControl):
+    """Keep the current trade-off visible and describe other filters in the list."""
+
+    def __init__(self, direction, *, inherit=False, **kwargs):
         super().__init__(**kwargs)
+        self.direction = direction
+        self.hint = QLabel(objectName="hint", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._preview_hint = ""
         if inherit:
             self.addItem("Use app setting", "inherit")
-        for method in SCALING_METHODS:
-            self.addItem({"bilinear": "Bilinear", "nearest": "Nearest neighbor"}[method], method)
+            self.set_defaults(ScalingSettings())
+        for method in SCALING_METHODS[direction]:
+            label, hint = _FILTERS[method]
+            self.addItem(label, method)
+            self._describe(self.count() - 1, hint)
+        self.currentIndexChanged.connect(self._refresh)
+        self._refresh()
+
+    def _describe(self, index, hint):
+        self.setItemData(index, hint, Qt.ItemDataRole.ToolTipRole)
+        self.setItemData(index, hint, Qt.ItemDataRole.AccessibleDescriptionRole)
+
+    def set_defaults(self, scaling, *, preview_hint=""):
+        self._preview_hint = preview_hint
+        name, hint = _FILTERS[getattr(scaling, self.direction)]
+        self._describe(0, f"{name} · {hint}")
+        self._refresh()
+
+    def setValue(self, method):
+        super().setValue(method)
+        self._refresh()  # Card refresh and Revert draft block signals.
+
+    def _refresh(self):
+        hint = self.currentData(Qt.ItemDataRole.ToolTipRole) or ""
+        self.hint.setText(hint)
+        self.setAccessibleDescription(hint)
+        self.setToolTip("\n".join(filter(None, (hint, self._preview_hint))))
+
+    def add_to(self, form, title):
+        form.addRow(title, self)
+        form.addRow(self.hint)
 
 
 class PercentEntry(QDoubleSpinBox):
@@ -139,13 +186,14 @@ def parameter_control(parameter):
         return AmountControl(parameter)
     if isinstance(parameter, BooleanParameter):
         label = "Protect facial features" if parameter.name == "protect_features" else parameter.label
-        return BooleanControl(label, toolTip=parameter.label, objectName=f"parameter-{parameter.name}")
+        return BooleanControl(label, toolTip=parameter.help_text or parameter.label,
+                              objectName=f"parameter-{parameter.name}")
     if isinstance(parameter, IntegerParameter):
         control = QSpinBox(objectName=f"parameter-{parameter.name}")
         control.setRange(parameter.minimum, parameter.maximum)
         return control
     if isinstance(parameter, ScalingParameter):
-        return ScalingControl(inherit=True, objectName=f"parameter-{parameter.name}")
+        return ScalingControl(parameter.name, inherit=True, objectName=f"parameter-{parameter.name}")
     if isinstance(parameter, ChoiceParameter):
         control = ChoiceControl(objectName=f"parameter-{parameter.name}")
         for value in parameter.choices:
@@ -159,7 +207,9 @@ def parameter_control(parameter):
 
 
 def add_parameter_row(form, parameter, control):
-    if isinstance(control, BooleanControl):
+    if isinstance(control, ScalingControl):
+        control.add_to(form, parameter.label)
+    elif isinstance(control, BooleanControl):
         form.addRow(control)
     elif isinstance(control, AmountControl):
         label = QLabel(parameter.label.removesuffix(" (0–1)"))
@@ -528,7 +578,7 @@ class StageCard(QFrame):
                                 if self.descriptor.active_required_inputs(status.stage) else
                                 "Run this operation on the original selected photo.")
 
-    def show_status(self, status, *, can_move_up, can_move_down):
+    def show_status(self, status, *, can_move_up, can_move_down, scaling=ScalingSettings()):
         active_inputs = self.descriptor.active_optional_inputs(status.stage)
         mask = self.descriptor.selected_mask(status.stage)
         for parameter in self.descriptor.parameters:
@@ -558,6 +608,8 @@ class StageCard(QFrame):
         for name, value in status.stage.parameters:
             control = self.parameters[name]
             with QSignalBlocker(control):
+                if isinstance(control, ScalingControl):
+                    control.set_defaults(scaling)
                 control.setValue(value)
             self.displayed_values[name] = control.value()
         update_choice_dependents(self.descriptor, self.parameters)

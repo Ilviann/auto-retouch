@@ -1,12 +1,12 @@
 """Whole-frame IAT lighting estimation with a native-resolution correction."""
 
-from ..config import ScalingSettings
 from ..errors import RetouchingError
-from ..imaging.scaling import fit_longest_side, resize_rgb
+from ..imaging.scaling import fit_longest_side
 from ..pipeline.assets import ModelFile, ModelManifest
 from ..pipeline.definition import IntegerParameter, OperationDescriptor, SCALING_PARAMETERS
 from ..pipeline.image_state import ImageState
 from .onnx_session import open_session
+from .scale_graph import StageScaler
 
 
 REVISION = "6a2bfefd823bbe167fbbfcba13296899ea398afc"
@@ -41,8 +41,7 @@ def _linear(rgb):
 class AdaptiveExposure:
     def __init__(self, stage):
         self.limit = stage.parameter("analysis_size")
-        self.methods = ScalingSettings(**{k: v for k, v in stage.portable_parameters().items()
-                                          if k in ("downscale", "upscale")})
+        self.scaler = StageScaler(stage)
         self.session = None
         self.session_size = None
 
@@ -76,7 +75,7 @@ class AdaptiveExposure:
         native_size = (state.width, state.height)
         size = fit_longest_side(native_size, self.limit)
         session = self._session_for(size)
-        guide = resize_rgb(state.pixels, size, self.methods, encode_srgb=True)
+        guide = self.scaler.resize(self.runtime, state.pixels, size, encode_srgb=True)
         tensor = np.ascontiguousarray(guide.transpose(2, 0, 1)[None])
         try:
             enhanced, = session.run(["enhanced"], {self.input_name: tensor})
@@ -90,7 +89,7 @@ class AdaptiveExposure:
         if size != native_size:
             # Transfer only the lighting difference. The source supplies native detail.
             delta = edited - _linear(guide)
-            edited = resize_rgb(delta, native_size, self.methods)
+            edited = self.scaler.resize(self.runtime, delta, native_size, signed=True)
             np.add(edited, state.pixels, out=edited)
             np.clip(edited, 0, 1, out=edited)
         self.runtime.emit("IAT_EXPOSURE_APPLIED", "Applied the adaptive exposure correction.",
@@ -99,4 +98,5 @@ class AdaptiveExposure:
                                       geometry_revision=state.geometry_revision)
 
     def release(self):
+        self.scaler.release()
         self.session = self.session_size = self.runtime = None
