@@ -6,12 +6,14 @@ from PySide6.QtWidgets import (
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from ...pipeline.definition import MaskTargetParameter
-from ...pipeline.image_state import EXPOSED_SKIN, FACE_REGIONS, FACIAL_FEATURES, PERSON_FOREGROUND
-from .controls import dialog_heading
+from ...pipeline.definition import ContextChoiceParameter, MaskTargetParameter
+from ...pipeline.image_state import DEFOCUS_BLUR, EXPOSED_SKIN, FACE_REGIONS, FACIAL_FEATURES, MOTION_BLUR, PERSON_FOREGROUND
+from .controls import dialog_heading, license_badge
 
 
 CONTEXT_NAMES = {
+    DEFOCUS_BLUR.key: "Defocus radius",
+    MOTION_BLUR.key: "Motion estimate",
     EXPOSED_SKIN.key: "Exposed skin mask",
     FACE_REGIONS.key: "Face regions",
     FACIAL_FEATURES.key: "Facial feature protection mask",
@@ -36,6 +38,9 @@ def _details(descriptor, model_ref):
     for parameter in descriptor.parameters:
         if isinstance(parameter, MaskTargetParameter):
             yield "Conditional input", f"{_context_name(parameter.mask)} (required with “{parameter.label}”)"
+        elif isinstance(parameter, ContextChoiceParameter):
+            for choice, spec in parameter.requirements:
+                yield "Conditional input", f"{_context_name(spec)} (required with “{choice}”)"
     yield "Outputs", ", ".join(outputs) or "None"
     engine = descriptor.inference_runtime
     runtime = RUNTIME_NAMES.get(engine, engine)
@@ -49,7 +54,7 @@ def _details(descriptor, model_ref):
 
 
 class OperationChoice(QPushButton):
-    def __init__(self, descriptor, model_ref, readiness=None):
+    def __init__(self, descriptor, model_ref, readiness=None, warning=""):
         super().__init__()
         self.setAccessibleName(f"{descriptor.title} · v{descriptor.version}")
         self.setToolTip(descriptor.operation)
@@ -75,6 +80,12 @@ class OperationChoice(QPushButton):
             label.setObjectName("operationLabel")
             grid.addWidget(label, row, 0, Qt.AlignmentFlag.AlignTop)
             grid.addWidget(self._label(value), row, 1, 1, 2)
+        if warning:
+            badge = license_badge(warning)
+            badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            grid.addWidget(badge, len(details) + 1, 1, Qt.AlignmentFlag.AlignLeft)
+            self.setToolTip(warning)
+            details.append(("Use", f"non-commercial. {warning}"))
         self.setAccessibleDescription("\n".join(f"{caption}: {value}" for caption, value in details))
 
     def _label(self, text):
@@ -92,7 +103,7 @@ class OperationChoice(QPushButton):
 class OperationPicker(QDialog):
     chosen = Signal(str, int, object)
 
-    def __init__(self, descriptors, parent, *, readiness=None, query=""):
+    def __init__(self, descriptors, parent, *, readiness=None, license_warning=None, query=""):
         super().__init__(parent, windowTitle="Add operation")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         layout = QVBoxLayout(self)
@@ -108,7 +119,8 @@ class OperationPicker(QDialog):
         self.choices = []
         for descriptor in sorted(descriptors, key=lambda d: (d.title.casefold(), d.version, d.operation)):
             for model_ref in sorted(descriptor.model_refs, key=str.casefold) or (None,):
-                card = OperationChoice(descriptor, model_ref, readiness)
+                warning = license_warning(model_ref) if license_warning else ""
+                card = OperationChoice(descriptor, model_ref, readiness, warning)
                 card.clicked.connect(lambda checked, d=descriptor, ref=model_ref: self._choose(d, ref))
                 cards.addWidget(card)
                 self.choices.append((descriptor.title.casefold(), card))

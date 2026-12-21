@@ -32,7 +32,10 @@ def model_manifests(pipeline, catalog):
     manifests = []
     for ref in refs:
         model = catalog.manifest(ref)
-        manifests.append({**asdict(model), "files": tuple(
+        identity = asdict(model)
+        # A change in the editor's license badge must not invalidate earlier job snapshots.
+        identity.pop("commercial_use_confirmed")
+        manifests.append({**identity, "files": tuple(
             {"relative_path": item.relative_path, "sha256": item.sha256} for item in model.files)})
     return tuple(manifests)
 

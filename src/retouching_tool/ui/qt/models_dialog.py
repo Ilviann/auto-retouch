@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabe
                                QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from ...errors import RetouchingError
-from .controls import dialog_heading
+from .controls import dialog_heading, license_badge
 from .icons import icon
 
 
@@ -34,6 +34,8 @@ class ModelRow(QFrame):
         title.setFont(font)
         heading = QHBoxLayout()
         heading.addWidget(title, 1)
+        if model.license_warning:
+            heading.addWidget(license_badge(model.license_warning))
         self.action = QPushButton("Download", objectName="download-" + model.ref, autoDefault=False)
         self.action.clicked.connect(lambda: dialog.request(model.ref))
         self.details = QPushButton("Details", checkable=True, autoDefault=False)

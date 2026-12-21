@@ -22,6 +22,7 @@ MODEL = ModelManifest(
     ("cpu", "directml", "cuda"),
     f"https://huggingface.co/eleasm/IAT-ONNX/tree/{REVISION}/onnx",
     "The eleasm/IAT-ONNX model card declares Apache-2.0 for the published exposure conversion.",
+    commercial_use_confirmed=True,
 )
 DESCRIPTOR = OperationDescriptor(
     "retouch.iat_exposure", 1, "Adaptive exposure correction (IAT)",

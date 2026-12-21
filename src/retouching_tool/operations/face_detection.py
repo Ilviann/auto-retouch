@@ -19,6 +19,7 @@ MODEL = ModelManifest(
     ("cpu", "directml", "cuda"),
     "https://huggingface.co/opencv/face_detection_yunet/blob/main/face_detection_yunet_2023mar.onnx",
     "MIT for all directory files, including the checkpoint: https://huggingface.co/opencv/face_detection_yunet#license",
+    commercial_use_confirmed=True,
 )
 DESCRIPTOR = OperationDescriptor(
     "analysis.face_detection", 1, "Face detection (YuNet)",

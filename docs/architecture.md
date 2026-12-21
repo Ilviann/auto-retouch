@@ -152,6 +152,13 @@ types. The operation catalog includes an evaluation-stage PP-HumanSeg adapter
 and a pinned model manifest. Model weights are provisioned locally. See the
 [first AI checkpoint decision](decisions/0004-first-ai-checkpoint.md).
 
+Each checkpoint manifest records its usage terms and a separate affirmative
+commercial-use decision. An unreviewed manifest defaults to a visible warning.
+The catalog exposes this warning to stage validation and the desktop model
+and operation lists independently of file availability. A change to this
+display flag preserves existing job identities. [Deblurring and checkpoint
+rights](decisions/0008-deblurring.md) documents the first personal-use entries.
+
 Adding an operation consists of implementing its descriptor, parameter schema,
 and processing lifecycle in a dedicated module, registering it, and providing
 focused verification. Generate ordinary parameter controls from the schema;
@@ -552,9 +559,10 @@ Evaluate existing methods before training or committing to a model. Compare
 visual quality for both presets, facial and skin-detail preservation, mask
 accuracy, color consistency, peak memory, unattended stability, install size,
 and code/weight redistribution terms.
-Commercial-use permission for actual weights and dependencies is required for the
-confirmed paid photography use case; unresolved model terms remain an adoption
-issue even if inference works technically.
+Commercial-use permission for actual weights and dependencies is required for
+paid photography. Free checkpoints with permission for personal use can be
+offered for personal libraries with a **non-commercial** label when commercial
+rights are restricted or unconfirmed.
 
 A candidate is selected only after Python 3.14 dependency/import/inference
 validation, representative visual review, and an actual minimum-hardware run.

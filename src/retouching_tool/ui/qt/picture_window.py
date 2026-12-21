@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QApplication, QBoxLayout, QCheckBox, QComboBox, Q
                                QLabel, QMenu, QProgressBar, QPushButton, QSizePolicy, QToolButton, QVBoxLayout,
                                QWidget)
 
-from ...pipeline.image_state import ImageStatistics
+from ...pipeline.image_state import DefocusEstimate, ImageStatistics, MotionEstimate
 from .controls import Choices, ToolRow, icon_button, primary
 from .icons import icon
 from .photo_grid import display_image, pixmap
@@ -123,10 +123,26 @@ class PicturePane(QLabel):
 
 
 def statistics_text(context):
-    return "\n".join(f"Last measured mean linear luminance {value.mean_luminance:.3f} · "
-                     f"Range {value.minimum:.3f}–{value.maximum:.3f} · "
-                     f"Clipped {value.clipped_low:,} dark / {value.clipped_high:,} bright"
-                     for entry in context if isinstance(value := entry.value, ImageStatistics))
+    lines = []
+    for entry in context:
+        value = entry.value
+        if isinstance(value, ImageStatistics):
+            lines.append(f"Last measured mean linear luminance {value.mean_luminance:.3f} · "
+                         f"Range {value.minimum:.3f}–{value.maximum:.3f} · "
+                         f"Clipped {value.clipped_low:,} dark / {value.clipped_high:,} bright")
+        elif isinstance(value, DefocusEstimate):
+            if value.reason:
+                lines.append(f"No reliable radius ({value.reason}). Auto defocus leaves this photo unchanged.")
+            else:
+                lines.append(f"Estimated defocus · Gaussian radius {value.radius_px:g} px · "
+                             f"Signal strength {entry.confidence:.0%}")
+        elif isinstance(value, MotionEstimate):
+            if value.reason:
+                lines.append(f"No reliable straight streak ({value.reason}). Auto motion leaves this photo unchanged.")
+            else:
+                lines.append(f"Detected motion · {value.length_px:g} px · {value.angle_degrees:g}° clockwise "
+                             f"from horizontal · Signal strength {entry.confidence:.0%}")
+    return "\n".join(lines)
 
 
 class PhotoActions(QWidget):

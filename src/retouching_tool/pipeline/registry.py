@@ -50,6 +50,12 @@ def application_registry():
     from ..operations.auto_exposure import DESCRIPTOR as AUTO_EXPOSURE, AutoExposure
     from ..operations.auto_color_grade import DESCRIPTOR as AUTO_COLOR_GRADE, AutoColorGrade
     from ..operations.auto_levels import DESCRIPTOR as AUTO_LEVELS, AutoLevels
+    from ..operations.deconvolution import RICHARDSON_LUCY, WIENER, Deconvolution
+    from ..operations.defocus_analysis import DESCRIPTOR as DEFOCUS_ANALYSIS, DefocusAnalysis
+    from ..operations.motion_analysis import DESCRIPTOR as MOTION_ANALYSIS, MotionAnalysis
+    from ..operations.neural_deblur import (
+        DEFOCUS, DEFOCUS_MODEL, MOTION, MOTION_MODEL, NAFNET, NAFNET_MODEL, NeuralDeblur,
+    )
     from ..operations.frequency_filters import HIGH_PASS, LOW_PASS, FrequencyFilter
     from ..operations.iat_exposure import DESCRIPTOR as IAT_EXPOSURE, AdaptiveExposure
     from ..operations.levels import DESCRIPTOR as LEVELS, Levels
@@ -74,6 +80,13 @@ def application_registry():
     registry.register(LEVELS, Levels)
     registry.register(HIGH_PASS, FrequencyFilter)
     registry.register(LOW_PASS, FrequencyFilter)
+    registry.register(MOTION_ANALYSIS, MotionAnalysis)
+    registry.register(DEFOCUS_ANALYSIS, DefocusAnalysis)
+    registry.register(WIENER, Deconvolution)
+    registry.register(RICHARDSON_LUCY, Deconvolution)
+    registry.register(DEFOCUS, partial(NeuralDeblur, model=DEFOCUS_MODEL))
+    registry.register(MOTION, partial(NeuralDeblur, model=MOTION_MODEL))
+    registry.register(NAFNET, partial(NeuralDeblur, model=NAFNET_MODEL))
     registry.register(DESCRIPTOR, PersonForeground)
     registry.register(FACE_DETECTION, FaceDetection)
     registry.register(FACIAL_FEATURES, ProtectFacialFeatures)

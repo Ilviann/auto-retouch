@@ -15,6 +15,7 @@ class StageStatus:
     issues: tuple[AssetIssue, ...] = ()
     dependency_errors: tuple[str, ...] = ()
     model_page: str | None = None
+    license_warning: str = ""
 
 
 @dataclass(frozen=True)
@@ -51,7 +52,8 @@ def validate_pipeline(definition, registry, catalog, checkpoints, backend, pytor
                     available.clear()
                 available.update((spec.key, spec) for spec in desc.provides)
         state = "unavailable" if issues else "blocked" if errors else "ready" if stage.enabled else "skipped"
-        statuses.append(StageStatus(stage, desc.title, state, issues, tuple(errors), catalog.publisher_url(stage.model_ref)))
+        statuses.append(StageStatus(stage, desc.title, state, issues, tuple(errors),
+                                    catalog.publisher_url(stage.model_ref), catalog.license_warning(stage.model_ref)))
         stages.append(stage)
     for index, item in enumerate(statuses):
         if item.dependency_errors:

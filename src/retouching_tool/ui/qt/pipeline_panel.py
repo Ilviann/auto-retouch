@@ -293,7 +293,8 @@ class PipelinePanel(QFrame):
 
     def _choose_operation(self, checked=False, *, query=""):
         picker = OperationPicker(self.service.registry.descriptors(), self,
-                                 readiness=self.service.choice_readiness, query=query)
+                                 readiness=self.service.choice_readiness,
+                                 license_warning=self.service.catalog.license_warning, query=query)
         picker.chosen.connect(self._add_stage)
         picker.open()
 

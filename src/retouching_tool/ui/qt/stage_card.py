@@ -10,10 +10,11 @@ from PySide6.QtWidgets import (
 
 from ...config import SCALING_METHODS, ScalingSettings
 from ...pipeline.definition import (
-    BLEND, BLEND_MODE, BooleanParameter, ChoiceParameter, IntegerParameter, MaskTargetParameter,
+    BLEND, BLEND_MODE, BooleanParameter, ChoiceParameter, ContextChoiceParameter, IntegerParameter, MaskTargetParameter,
     Parameter, RangeParameter, ScalingParameter,
 )
-from ...pipeline.image_state import EXPOSED_SKIN, FACE_REGIONS, FACIAL_FEATURES, PERSON_FOREGROUND
+from ...pipeline.image_state import DEFOCUS_BLUR, EXPOSED_SKIN, FACE_REGIONS, FACIAL_FEATURES, MOTION_BLUR, PERSON_FOREGROUND
+from .controls import license_badge
 from .icons import icon
 from .levels_editor import INPUT, OUTPUT, LevelsEditor
 
@@ -262,7 +263,7 @@ def populate_parameter_form(form, descriptor, controls, *, preview=False):
     return levels
 
 
-def tag_row(label, entries, hint):
+def tag_row(label, entries, hint, *, alternatives=()):
     rows = QVBoxLayout()
     rows.setSpacing(4)
     row = QHBoxLayout()
@@ -273,13 +274,19 @@ def tag_row(label, entries, hint):
     caption.setFixedWidth(caption.fontMetrics().horizontalAdvance("Out") + 4)
     row.addWidget(caption)
     aliases = {FACE_REGIONS.key: "areas:face", PERSON_FOREGROUND.key: "areas:people",
-               EXPOSED_SKIN.key: "areas:skin", FACIAL_FEATURES.key: "areas:facial features"}
-    for index, (key, version, optional) in enumerate(entries):
-        if index and index % 2 == 0:
+               EXPOSED_SKIN.key: "areas:skin", FACIAL_FEATURES.key: "areas:facial features",
+               MOTION_BLUR.key: "Motion estimate", DEFOCUS_BLUR.key: "Defocus radius"}
+    columns = 0
+    for key, version, optional in entries:
+        # Mutually exclusive inputs share the same space on the card.
+        if columns == 2 and key not in alternatives:
             row.addStretch()
             row = QHBoxLayout()
             rows.addLayout(row)
             row.addSpacing(caption.width() + 5)
+            columns = 0
+        if key not in alternatives:
+            columns += 1
         name = aliases.get(key, key)
         tag = QLabel(f"{name} · optional" if optional else name, objectName=f"tag-{label}-{key}")
         tag.setTextFormat(Qt.TextFormat.PlainText)
@@ -417,6 +424,9 @@ class StageCard(QFrame):
         summary = QHBoxLayout()
         summary.addSpacing(self.number.width() + header.spacing() + self.toggle.indent)
         summary.addWidget(self.summary, 1)
+        self.license_badge = license_badge("")
+        self.license_badge.hide()
+        summary.addWidget(self.license_badge)
         summary.addWidget(version)
         layout.addLayout(summary)
         self.notice = QLabel(objectName="stageNotice", textFormat=Qt.TextFormat.PlainText, wordWrap=True)
@@ -479,6 +489,8 @@ class StageCard(QFrame):
         inputs.extend((spec.key, spec.version, False) for spec in descriptor.requires)
         inputs.extend((p.mask.key, p.mask.version, False) for p in descriptor.parameters
                       if isinstance(p, MaskTargetParameter))
+        inputs.extend((spec.key, spec.version, False) for p in descriptor.parameters
+                      if isinstance(p, ContextChoiceParameter) for _, spec in p.requirements)
         inputs.extend((spec.key, spec.version, True) for spec in descriptor.optional)
         outputs = [("pixels", None, False)] if descriptor.changes_pixels else []
         outputs.extend((spec.key, spec.version, False) for spec in descriptor.provides)
@@ -525,7 +537,10 @@ class StageCard(QFrame):
         previews.addWidget(self.preview_pipeline)
         layout.addLayout(previews)
         layout.addSpacing(3)
-        layout.addLayout(tag_row("In", inputs, "Data used by this stage. Dashed tags are optional."))
+        alternatives = {spec.key for p in descriptor.parameters if isinstance(p, ContextChoiceParameter)
+                        for _, spec in p.requirements[1:]}
+        layout.addLayout(tag_row("In", inputs, "Data used by this stage. Dashed tags are optional.",
+                                 alternatives=alternatives))
         layout.addLayout(tag_row("Out", outputs, " ".join(effects)))
         layout.addLayout(actions)
 
@@ -580,7 +595,7 @@ class StageCard(QFrame):
                 break
         if self.descriptor.changes_pixels:
             parts.append(f"{values['blend_mode'].title()} {values['blend']:.0%}")
-        if self.descriptor.optional or self.descriptor.requires or not parts:
+        if self.descriptor.optional or self.descriptor.active_required_inputs(status.stage) or not parts:
             target = guide.target
             if target.startswith("Exposed skin · #") or target.startswith("Detected faces · #"):
                 name, source, *extra = target.split(" · ")
@@ -608,11 +623,18 @@ class StageCard(QFrame):
                                 "Run this operation on the original selected photo.")
 
     def show_status(self, status, *, can_move_up, can_move_down, scaling=ScalingSettings()):
+        self.license_badge.setVisible(bool(status.license_warning))
+        self.license_badge.setToolTip(status.license_warning)
+        self.license_badge.setAccessibleDescription(status.license_warning)
         active_inputs = self.descriptor.active_optional_inputs(status.stage)
         mask = self.descriptor.selected_mask(status.stage)
         for parameter in self.descriptor.parameters:
             if isinstance(parameter, MaskTargetParameter):
                 self.findChild(QLabel, f"tag-In-{parameter.mask.key}").setVisible(mask == parameter.mask)
+            elif isinstance(parameter, ContextChoiceParameter):
+                for choice, spec in parameter.requirements:
+                    tag = self.findChild(QLabel, f"tag-In-{spec.key}")
+                    tag.setVisible(status.stage.parameter(parameter.name) == choice)
             elif isinstance(parameter, BooleanParameter) and parameter.optional_context_key:
                 self.parameters[parameter.name].setEnabled(mask is None)
         for spec in self.descriptor.optional:

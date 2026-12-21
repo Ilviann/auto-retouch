@@ -2,10 +2,11 @@
 
 from dataclasses import dataclass
 
-from .image_state import EXPOSED_SKIN, FACE_REGIONS, FACIAL_FEATURES, PERSON_FOREGROUND
+from .image_state import DEFOCUS_BLUR, EXPOSED_SKIN, FACE_REGIONS, FACIAL_FEATURES, MOTION_BLUR, PERSON_FOREGROUND
 
 
-NAMES = {EXPOSED_SKIN: "Exposed skin", FACE_REGIONS: "Detected faces",
+NAMES = {EXPOSED_SKIN: "Exposed skin", FACE_REGIONS: "Detected faces", MOTION_BLUR: "Motion estimate",
+         DEFOCUS_BLUR: "Defocus radius",
          FACIAL_FEATURES: "Facial feature protection", PERSON_FOREGROUND: "Person foreground"}
 
 

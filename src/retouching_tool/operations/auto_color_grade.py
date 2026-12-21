@@ -13,7 +13,8 @@ MODEL = ModelManifest(
                "https://www.modelscope.ai/models/iic/cv_csrnet_image-color-enhance-models/resolve/"
                "60f19c2350d379bd4bb7a19da34be44fd451d829/pytorch_model.pt", 307_983),),
     ("cpu", "cuda"), "https://www.modelscope.ai/models/iic/cv_csrnet_image-color-enhance-models",
-    "The publisher declares Apache License 2.0 on the model card at the pinned checkpoint revision.")
+    "The publisher declares Apache License 2.0 on the model card at the pinned checkpoint revision.",
+    commercial_use_confirmed=True)
 DESCRIPTOR = OperationDescriptor(
     "retouch.auto_color_grade", 1, "Auto color grade",
     parameters=(Parameter("strength", "Strength", 0.5, 0, 1, preview_on_change=True),),

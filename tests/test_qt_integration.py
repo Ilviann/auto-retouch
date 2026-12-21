@@ -32,6 +32,10 @@ from retouching_tool.operations.alibaba_skin import BLEMISH, BLEMISH_MODEL, SMOO
 from retouching_tool.operations.face_detection import DESCRIPTOR as DETECTOR, MODEL as DETECTOR_MODEL
 from retouching_tool.operations.facial_features import DESCRIPTOR as FEATURES, MODEL as FEATURES_MODEL
 from retouching_tool.operations.iat_exposure import DESCRIPTOR as IAT, MODEL as IAT_MODEL
+from retouching_tool.operations.deconvolution import RICHARDSON_LUCY, WIENER
+from retouching_tool.operations.defocus_analysis import AUTO_DEFOCUS, DESCRIPTOR as DETECT_DEFOCUS, FACES
+from retouching_tool.operations.motion_analysis import AUTO_MOTION, DESCRIPTOR as DETECT_MOTION
+from retouching_tool.operations.neural_deblur import DEFOCUS, DEFOCUS_MODEL, MOTION, NAFNET, NAFNET_MODEL
 from retouching_tool.operations.exposed_skin import DESCRIPTOR as SKIN, MODEL as SKIN_MODEL
 from retouching_tool.operations.skin_shine import DESCRIPTOR as SHINE
 from retouching_tool.pipeline.assets import ModelCatalog, ModelFile, ModelManifest
@@ -46,6 +50,172 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class QtIntegrationTests(unittest.TestCase):
+    def test_auto_defocus_cards_switch_measurements_and_keep_manual_controls(self):
+        from retouching_tool.pipeline.image_state import DEFOCUS_BLUR, MOTION_BLUR, ContextEntry, DefocusEstimate
+        from retouching_tool.ui.qt.picture_window import statistics_text
+
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as resources:
+            root = Path(tmp)
+            log = Diagnostics(root / "logs", console=io.StringIO())
+            resources.callback(log.close)
+            editor = PipelineService(root, "directml", log, pytorch_backend="cpu")
+            for operation in (DETECT_DEFOCUS, WIENER, RICHARDSON_LUCY):
+                editor.add_operation(operation.operation, 1)
+            producer, wiener, lucy = (s.stage for s in editor.status.stages)
+            snapshot = StartupSnapshot((), "Pipeline", "test", "directml", root, root, root, (),
+                                       stages=editor.status.stages, pytorch_backend="cpu")
+            window = MainWindow(snapshot, editor)
+            resources.callback(self.app.sendPostedEvents, window, QEvent.Type.DeferredDelete)
+            resources.callback(window.deleteLater)
+            resources.callback(self.close_window, window)
+            window.show()
+            cards = window.pipeline_page.stage_cards
+
+            def choose(control, value):
+                control.setValue(value)
+                control.activated.emit(control.currentIndex())
+                self.app.processEvents()
+
+            for stage, adjustment in ((wiener, "noise"), (lucy, "iterations")):
+                card = cards[stage.id]
+                card.expand.setChecked(True)
+                tag = card.findChild(QLabel, "tag-In-" + DEFOCUS_BLUR.key)
+                self.assertTrue(tag.isHidden())
+                choose(card.parameters["blur_type"], AUTO_DEFOCUS)
+                self.assertFalse(tag.isHidden())
+                self.assertIn(DETECT_DEFOCUS.title, card.summary.text())
+                self.assertIn("Preview in pipeline", card.preview.toolTip())
+                self.assertFalse(card.parameters["radius"].isEnabled())
+                self.assertTrue(card.parameters[adjustment].isEnabled())
+            self.assertTrue(editor.status.executable)
+            self.assertTrue(cards[wiener.id].findChild(QLabel, "tag-In-" + MOTION_BLUR.key).isHidden())
+            choose(cards[producer.id].parameters["area"], FACES)
+            self.assertIn(DETECTOR.title, cards[producer.id].notice.text())
+            self.assertFalse(editor.status.executable)
+            choose(cards[producer.id].parameters["area"], "Whole image")
+            self.assertTrue(editor.status.executable)
+            cards[producer.id].toggle.click()
+            self.app.processEvents()
+            for stage in (wiener, lucy):
+                card = cards[stage.id]
+                self.assertIn(DETECT_DEFOCUS.title, card.notice.text())
+                choose(card.parameters["blur_type"], "Gaussian")
+                self.assertTrue(card.parameters["radius"].isEnabled())
+            self.assertTrue(editor.status.executable)
+            entry = ContextEntry(DEFOCUS_BLUR, producer.id, producer.operation, 1, 0, 0, 200, 200,
+                                 DefocusEstimate(1.25), source_id="photo", confidence=.75,
+                                 producer_settings_hash=producer.identity)
+            self.assertIn("1.25 px", statistics_text((entry,)))
+            empty = replace(entry, value=DefocusEstimate(None, "insufficient detail"), confidence=0)
+            self.assertIn("insufficient detail", statistics_text((empty,)))
+
+    def test_auto_motion_card_tracks_input_source_and_preview_measurements(self):
+        from retouching_tool.pipeline.image_state import MOTION_BLUR, ContextEntry, MotionEstimate
+        from retouching_tool.ui.qt.picture_window import statistics_text
+
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as resources:
+            root = Path(tmp)
+            log = Diagnostics(root / "logs", console=io.StringIO())
+            resources.callback(log.close)
+            editor = PipelineService(root, "directml", log, pytorch_backend="cpu")
+            producer = editor.add_operation(DETECT_MOTION.operation, 1).stages[-1].stage
+            stage = editor.add_operation(WIENER.operation, 1).stages[-1].stage
+            snapshot = StartupSnapshot((), "Pipeline", "test", "directml", root, root, root, (),
+                                       stages=editor.status.stages, pytorch_backend="cpu")
+            window = MainWindow(snapshot, editor)
+            resources.callback(self.app.sendPostedEvents, window, QEvent.Type.DeferredDelete)
+            resources.callback(window.deleteLater)
+            resources.callback(self.close_window, window)
+            window.show()
+            cards = window.pipeline_page.stage_cards
+            card = cards[stage.id]
+            card.expand.setChecked(True)
+            motion_tag = card.findChild(QLabel, "tag-In-" + MOTION_BLUR.key)
+            self.assertTrue(motion_tag.isHidden())
+            mode = card.parameters["blur_type"]
+            mode.setValue(AUTO_MOTION)
+            mode.activated.emit(mode.currentIndex())
+            self.app.processEvents()
+            self.assertFalse(motion_tag.isHidden())
+            self.assertIn(DETECT_MOTION.title, card.summary.text())
+            self.assertIn("Preview in pipeline", card.preview.toolTip())
+            for name in ("angle", "length", "radius"):
+                self.assertFalse(card.parameters[name].isEnabled())
+            self.assertTrue(card.parameters["noise"].isEnabled())
+            cards[producer.id].toggle.click()
+            self.app.processEvents()
+            self.assertIn(DETECT_MOTION.title, card.notice.text())
+            self.assertFalse(editor.status.executable)
+            mode.setValue("Motion")
+            mode.activated.emit(mode.currentIndex())
+            self.app.processEvents()
+            self.assertTrue(editor.status.executable)
+            self.assertTrue(motion_tag.isHidden())
+            self.assertTrue(card.parameters["length"].isEnabled())
+            entry = ContextEntry(MOTION_BLUR, producer.id, producer.operation, 1, 0, 0, 200, 200,
+                                 MotionEstimate(7.1, 45, 1), source_id="photo", confidence=.75,
+                                 producer_settings_hash=producer.identity)
+            text = statistics_text((entry,))
+            for expected in ("7.1 px", "45° clockwise", "75%"):
+                self.assertIn(expected, text)
+            empty = replace(entry, value=MotionEstimate(None, None, 1, "ambiguous motion"), confidence=0)
+            self.assertIn("unchanged", statistics_text((empty,)))
+
+    def test_deblur_license_is_visible_in_picker_and_on_folded_unavailable_and_ready_cards(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as resources:
+            root = Path(tmp)
+            log = Diagnostics(root / "logs", console=io.StringIO())
+            resources.callback(log.close)
+            editor = PipelineService(root / "models", "directml", log, pytorch_backend="cpu")
+            choices = (DEFOCUS, MOTION, NAFNET, WIENER)
+            picker = OperationPicker(choices, None, license_warning=editor.catalog.license_warning)
+            resources.callback(picker.close)
+            badges = picker.findChildren(QLabel, "nonCommercial")
+            self.assertEqual([badge.text() for badge in badges], ["non-commercial"] * 2)
+            for desc in choices:
+                editor.add_operation(desc.operation, 1, model_ref=next(iter(desc.model_refs), None))
+            snapshot = StartupSnapshot((), "Pipeline", "test", "directml", root, root, root, (),
+                                       stages=editor.status.stages, pytorch_backend="cpu")
+            window = MainWindow(snapshot, editor)
+            resources.callback(self.app.sendPostedEvents, window, QEvent.Type.DeferredDelete)
+            resources.callback(window.deleteLater)
+            resources.callback(self.close_window, window)
+            window.show()
+            self.app.processEvents()
+            cards = window.pipeline_page.stage_cards
+            focus, motion, nafnet, wiener = [cards[item.stage.id] for item in editor.status.stages]
+            for card in (focus, motion):
+                self.assertFalse(card.toggle.isEnabled())
+                for expanded in (False, True):
+                    card.expand.setChecked(expanded)
+                    self.app.processEvents()
+                    badge = card.license_badge
+                    self.assertTrue(badge.isVisibleTo(card))
+                    self.assertEqual(badge.text(), "non-commercial")
+                    self.assertIn("personal", badge.toolTip())
+                    self.assertEqual(badge.toolTip(), badge.accessibleDescription())
+            self.assertTrue(nafnet.license_badge.isHidden())
+            self.assertTrue(wiener.license_badge.isHidden())
+            self.assertFalse(wiener.parameters["angle"].isEnabled())
+            editor.set_parameter(editor.status.stages[-1].stage.id, "blur_type", "Motion")
+            window.pipeline_page._refresh_cards()
+            self.assertTrue(wiener.parameters["angle"].isEnabled())
+            item, = DEFOCUS_MODEL.files
+            path = editor.checkpoints / item.relative_path
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"fixture")
+            fixture = replace(item, sha256=hashlib.sha256(b"fixture").hexdigest(), size_bytes=7)
+            editor.catalog = ModelCatalog((replace(DEFOCUS_MODEL, files=(fixture,)), NAFNET_MODEL))
+            focus.findChild(QAction, "recheckStage").trigger()
+            self.app.processEvents()
+            focus = window.pipeline_page.stage_cards[editor.status.stages[0].stage.id]
+            self.assertTrue(focus.toggle.isEnabled())
+            self.assertFalse(focus.toggle.isChecked())
+            focus.toggle.click()
+            self.app.processEvents()
+            self.assertTrue(focus.toggle.isChecked())
+            self.assertTrue(focus.license_badge.isVisibleTo(focus))
+
     def test_scaling_help_tracks_defaults_overrides_and_reverted_preview(self):
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as resources:
             root = Path(tmp)

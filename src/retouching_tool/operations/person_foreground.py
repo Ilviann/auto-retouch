@@ -18,6 +18,7 @@ MODEL = ModelManifest(
     ("cpu", "directml", "cuda"),
     "https://huggingface.co/opencv/human_segmentation_pphumanseg/blob/main/human_segmentation_pphumanseg_2023mar.onnx",
     "Apache-2.0 for all files, including the ONNX weights: https://huggingface.co/opencv/human_segmentation_pphumanseg#license",
+    commercial_use_confirmed=True,
 )
 DESCRIPTOR = OperationDescriptor("analysis.person_foreground", 1, "Person foreground (AI)",
     parameters=SCALING_PARAMETERS, provides=(PERSON_FOREGROUND,), model_refs=(MODEL.ref,), backends=MODEL.backends,

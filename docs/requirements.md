@@ -51,7 +51,7 @@ presets rather than fixed processing paths.
 | U39 | Retouch all exposed human skin, including multiple people in one photo. Face/neck-only coverage is insufficient for the first version. |
 | U40 | Provide export settings. Support JPEG, JPEG XL, PNG, TIFF and BMP with format-specific controls. Omit EXIF when exporting BMP. |
 | U41 | Plan WebP and AVIF export support for later versions. |
-| U42 | The tool is intended for paid photography work; selected model/checkpoint licenses must permit that commercial use. |
+| U42 | Paid photography requires commercial-use rights for the actual checkpoints and dependencies used in that pipeline. |
 | U43 | Minimum system RAM is 16 GB. |
 | U44 | After source indexing, reserve temporary space of at least the largest uncompressed source image plus 200 MB in sequential mode, or all source images uncompressed plus 200 MB in staged mode. |
 | U45 | Reserve output free space estimated as twice the total compressed size of the selected source files. |
@@ -101,6 +101,24 @@ presets rather than fixed processing paths.
 | U89 | Use the approved dark-only design for Auto ReTouch in the current PySide6 desktop, preserving the workspace and preview workflows. |
 | U90 | Extend both scaling menus with Bicubic, Mitchell–Netravali, Lanczos 2 and Lanczos 3. Add Area averaging and Gaussian for reductions and Bicubic smoother and Catmull–Rom for enlargements. Explain each choice's advantages and drawbacks in the existing desktop style. Use ONNX where measured scaling speed is at least 1.2× the baseline. |
 | U91 | Provide Shadows and Highlights with manual tonal controls and Automatic Portrait Exposure with subject metering and background protection. Include a separate full-pipeline test preset for dim and overly bright portraits. |
+| U92 | Allow free checkpoints for personal photo libraries where their terms permit personal use. Show a visible **non-commercial** label on each stage card using a checkpoint without confirmed commercial rights. |
+| U93 | Offer multiple independently selectable deblurring stages for different conventional algorithms and AI models. |
+| U94 | Detect motion blur direction and length per photo in a separate analysis stage and expose the measurement to Wiener deblurring. |
+| U95 | Estimate missed-focus blur radius per photo in a separate stage and expose it to Wiener and Richardson–Lucy deblurring. |
+
+For U95 the initial design uses a shared Gaussian radius. Whole-image
+measurement, optional measurement on detected faces, automatic thresholds
+and skipping uncertain results are evaluation choices.
+[Defocus analysis](stages.md#detect-missed-focus)
+
+For U94 the initial implementation estimates one global straight streak from
+3 to 20 px. Automatic use is opt-in. The detection thresholds, range and
+decision to leave uncertain photos unchanged with a warning are evaluation
+choices. [Motion analysis](stages.md#detect-motion-blur)
+
+For U92–U93 the initial algorithms, checkpoints, guide smoothing, tile sizes
+and parameter defaults are implementation choices. Portrait quality is still
+under evaluation. See the [deblurring decision](decisions/0008-deblurring.md).
 
 For U91 the metering thresholds, curve shapes and test strengths are evaluation
 choices. The photographer still needs to assess the results across lighting

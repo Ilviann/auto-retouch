@@ -18,6 +18,7 @@ MODEL = ModelManifest(
                f"{PUBLISHER}/resolve/6db8421a7150ac20558f2c24675078eb3a1a04d0/onnx/model.onnx", 16_454_560),),
     ("cpu", "directml", "cuda"), PUBLISHER,
     f"The conversion publisher explicitly identifies the Google weights as Apache-2.0: {PUBLISHER}#license",
+    commercial_use_confirmed=True,
 )
 DESCRIPTOR = OperationDescriptor("analysis.exposed_skin", 1, "Exposed Skin Mask",
     parameters=SCALING_PARAMETERS, provides=(EXPOSED_SKIN,), model_refs=(MODEL.ref,), backends=MODEL.backends,

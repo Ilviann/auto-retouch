@@ -8,6 +8,14 @@ from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QFrame, QHBoxLayout, QL
 from .icons import IconLabel, icon
 
 
+def license_badge(warning):
+    badge = QLabel("non-commercial", objectName="nonCommercial", textFormat=Qt.TextFormat.PlainText)
+    badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+    badge.setToolTip(warning)
+    badge.setAccessibleDescription(warning)
+    return badge
+
+
 def title(text, *, point_increase=3):
     label = QLabel(text, objectName="sectionTitle", textFormat=Qt.TextFormat.PlainText)
     font = label.font()

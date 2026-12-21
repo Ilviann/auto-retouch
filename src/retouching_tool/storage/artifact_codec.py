@@ -10,7 +10,7 @@ import re
 import struct
 
 from ..pipeline.definition import ContextSpec
-from ..pipeline.image_state import (MAX_FOREGROUND_GRID, ContextEntry, ImageState, ImageStatistics,
+from ..pipeline.image_state import (MAX_FOREGROUND_GRID, ContextEntry, DefocusEstimate, ImageState, ImageStatistics, MotionEstimate,
                                     ExposedSkinMask, FaceRegion, FaceRegions, FacialFeatureMask,
                                     PersonForegroundMask, ProtectedFace, SourceMetadata)
 
@@ -68,7 +68,7 @@ def validate_context(entry, state):
                 and sum(value.histogram) == value.pixel_count
                 and all(integer(v) and v <= value.pixel_count for v in (value.clipped_low, value.clipped_high)),
                 "Invalid statistics counts")
-    elif not isinstance(value, (PersonForegroundMask, ExposedSkinMask, FaceRegions, FacialFeatureMask)):
+    elif not isinstance(value, (MotionEstimate, DefocusEstimate, PersonForegroundMask, ExposedSkinMask, FaceRegions, FacialFeatureMask)):
         require(type(value) is tuple and len(value) <= 4096 and all(finite(v) for v in value),
                 "Unsupported context payload; a versioned codec is required")
 
@@ -105,6 +105,10 @@ def encode_context(entry):
     value = entry.value
     if isinstance(value, ImageStatistics):
         data["value"] = {"kind": "statistics-v1", "data": data["value"]}
+    elif isinstance(value, MotionEstimate):
+        data["value"] = {"kind": "motion-blur-v1", "data": data["value"]}
+    elif isinstance(value, DefocusEstimate):
+        data["value"] = {"kind": "defocus-blur-v1", "data": data["value"]}
     elif isinstance(value, FaceRegions):
         data["value"] = {"kind": "face-regions-v1", "data": [
             {**asdict(region), "mask": b64encode(region.mask).decode("ascii")} for region in value.regions]}
@@ -133,6 +137,12 @@ def decode_context(data):
         fields(payload, "mean_luminance minimum maximum histogram clipped_low clipped_high pixel_count")
         require(isinstance(payload["histogram"], list), "Expected histogram list")
         value = ImageStatistics(**{**payload, "histogram": tuple(payload["histogram"])})
+    elif data["value"]["kind"] == "motion-blur-v1":
+        fields(payload, "length_px angle_degrees patches reason")
+        value = MotionEstimate(**payload)
+    elif data["value"]["kind"] == "defocus-blur-v1":
+        fields(payload, "radius_px reason")
+        value = DefocusEstimate(**payload)
     elif data["value"]["kind"] == "measurements-v1":
         require(isinstance(payload, list), "Expected measurement list")
         value = tuple(payload)

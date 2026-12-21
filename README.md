@@ -101,7 +101,7 @@ Saving creates the default `config.json` or updates the file passed to `--config
 Relative paths resolve from that file's directory. Folder changes apply to future
 previews and batches. Existing jobs retain their recorded paths.
 
-Open **AI models** to see all eight model entries used by the available operations,
+Open **AI models** to see the model entries used by the available operations,
 including operations outside your pipeline. The window checks the folder configured
 in **Settings** (`models/` by default). Choose **Download** next to a missing
 model to fetch its missing files from the publisher. You can queue several models
@@ -112,6 +112,29 @@ Downloads are opt-in. The app never sends photos or their analysis to publishers
 installation. Use **Recheck all** after placing files yourself. If a checksum is
 wrong, inspect and move the incorrect file aside before downloading a replacement.
 Enable any recovered operation explicitly on its card.
+
+For personal photos, a **non-commercial** label identifies stages whose
+checkpoints lack confirmed commercial rights. The label appears in **Add
+operation**, **AI models** and on the stage card even when collapsed. Check
+the model details for terms and leave marked stages off for paid photography.
+
+Search **Add operation** for **Deblur**. Wiener and Richardson–Lucy work
+without downloads. NAFNet REDS and Restormer offer motion correction, and
+Restormer also has a separate single-photo focus correction. Try one at a time
+and check fine detail at 100% before processing a batch. See the
+[deblurring controls](docs/stages.md#deblurring).
+
+For straight motion blur, add **Detect motion blur** before **Deblur (Wiener)**,
+choose **Auto motion** under **Blur type**, then use **Preview in pipeline**.
+The detector estimates length and angle for each photo. If it finds no reliable
+streak, Wiener leaves that photo unchanged and reports a warning.
+[Motion analysis and limits](docs/stages.md#detect-motion-blur)
+
+For soft focus, add **Detect missed focus** before **Deblur (Wiener)** or
+**Deblur (Richardson–Lucy)**. Set **Blur type** to **Auto defocus** and use
+**Preview in pipeline**. To measure a portrait, put **Face detection (YuNet)**
+first and select **Detected faces** under **Measure**. The correction still
+applies to the whole photo. [Defocus analysis and limits](docs/stages.md#detect-missed-focus)
 
 Pipeline files use version 1 and registered operation versions. From the project
 folder, `run.cmd --pipeline pipelines\Natural.json` opens Natural directly.

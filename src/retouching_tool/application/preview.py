@@ -415,5 +415,5 @@ class PreviewService:
         if not checked.executable:
             dependency = next(item.dependency_errors[0] for item in checked.stages if item.dependency_errors)
             hint = "Enable or reorder the required producer." if through_stage else "Use Preview in pipeline with the required producer."
-            raise RetouchingError("PREVIEW_CONTEXT_REQUIRED", f"{dependency}. {hint}")
+            raise RetouchingError("PREVIEW_CONTEXT_REQUIRED", f"{dependency.rstrip('.')}. {hint}")
         return selected.title, editor.resolve_scaling(checked.definition).stages

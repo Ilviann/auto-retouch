@@ -4,13 +4,15 @@ from ..environment import PROVIDERS
 from ..errors import RetouchingError
 
 
-def open_session(path, backend, *, cuda_options=None, free_dimensions=None):
+def open_session(path, backend, *, cuda_options=None, free_dimensions=None, log_severity=None):
     import onnxruntime as ort
 
     provider = PROVIDERS[backend]
     if provider not in ort.get_available_providers():
         raise RetouchingError("AI_PROVIDER_UNAVAILABLE", f"{provider} is unavailable. Check the prepared runtime and driver.")
     options = ort.SessionOptions()
+    if log_severity is not None:
+        options.log_severity_level = log_severity
     options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     options.enable_mem_pattern = False
     options.enable_cpu_mem_arena = False

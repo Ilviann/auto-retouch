@@ -38,9 +38,12 @@ class TransferProgress:
 def _check_url(url):
     address = urlsplit(url)
     allowed = ("huggingface.co", "hf.co", "modelscope.ai")
+    release = (address.hostname == "github.com" and address.path.startswith("/swz30/Restormer/releases/download/"))
+    asset = address.hostname == "release-assets.githubusercontent.com"
     if (address.scheme != "https" or not address.hostname or address.username is not None
             or address.port not in (443, None)
-            or not any(address.hostname == host or address.hostname.endswith("." + host) for host in allowed)):
+            or not (release or asset or any(address.hostname == host or address.hostname.endswith("." + host)
+                                            for host in allowed))):
         raise RetouchingError("MODEL_DOWNLOAD_ORIGIN", "The publisher redirected to an unrecognized location. "
                               "Use the model page to install the verified files manually.")
 

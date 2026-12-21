@@ -225,6 +225,94 @@ ONNX Runtime backend with per-image inputs. Stage blending, source metadata,
 geometry and compatible context follow the same contracts as manual Levels.
 [Verification](verification/levels.md#auto-levels).
 
+## Deblurring
+
+Search **Add operation** for **Deblur**. Try one stage at a time and inspect
+eyes, hair, lettering and deliberately soft backgrounds at 100% zoom. Reduce
+**Blending** if outlines develop halos or texture looks artificial. Severe blur
+can destroy detail, and a model can invent convincing but incorrect features.
+
+| Version 1 operation | Use and controls | Runtime |
+| --- | --- | --- |
+| Deblur (Wiener) · `core.deblur_wiener` | Gaussian and Motion use manual values. Auto defocus and Auto motion use the corresponding upstream estimates. Increase noise control if fine grain or halos intensify. | PyTorch CPU or CUDA, no checkpoint |
+| Deblur (Richardson–Lucy) · `core.deblur_richardson_lucy` | Choose Auto defocus for a measured radius or Gaussian for a manual radius. The defaults are 1 px and five iterations. Extra iterations can amplify noise. | PyTorch CPU or CUDA, no checkpoint |
+| Deblur missed focus (Restormer) · `retouch.deblur_restormer_defocus` | Single-image focus correction. **Non-commercial**. | PyTorch CPU or CUDA |
+| Deblur motion (Restormer) · `retouch.deblur_restormer_motion` | Camera shake or subject motion. **Non-commercial**. | PyTorch CPU or CUDA |
+| Deblur motion (NAFNet REDS) · `retouch.deblur_nafnet_reds` | Motion blur. Guide smoothing defaults to 0.8 px to reduce sensitivity to noise. Zero uses direct model output. | ONNX Runtime CPU, DirectML or CUDA |
+
+These five stages work at full resolution, preserve geometry, compatible
+aligned context and source metadata, and advance the pixel revision when they
+edit the image. Auto motion and Auto defocus need an upstream analysis stage.
+The conventional options use a normalized blur
+kernel in linear sRGB and reflected boundaries. Each AI stage converts tiles
+to sRGB for inference, then blends their overlapping results in linear light.
+NAFNet applies the correction from its smoothed input to the original tile.
+An unstable correction fails the image with a diagnostic. Check guide
+smoothing or disable the stage for that photo.
+
+The [implementation and verification record](decisions/0008-deblurring.md)
+lists publisher files, licenses, hardware coverage and outstanding checks.
+
+## Detect motion blur
+
+1. Add **Detect motion blur** before **Deblur (Wiener)**. Place them together
+   before sharpening or other edits that could change the measured blur.
+2. Preview the detector to see the streak length, angle and signal strength.
+   The angle increases clockwise from horizontal in the oriented image. A
+   streak looks the same in either direction, so the angle repeats every 180°.
+3. Set Wiener's **Blur type** to **Auto motion** and use **Preview in pipeline**.
+   Inspect catchlights, hair and contrast edges at 100%. Reduce blending or
+   increase noise control for ringing. Choose **Motion** to enter a manual
+   length and angle. The manual values survive mode changes.
+
+`analysis.motion_blur` v1 runs locally on CPU with NumPy and outputs
+`image.motion_blur` v1 without changing pixels or metadata. Up to 36
+native-resolution luminance patches contribute to the measurement. The
+detector looks for parallel minima in the frequency spectrum, checks the
+spacing of repeated minima and compares evidence across patches. The
+signal strength describes the strength of the pattern. It is not a calibrated
+probability of correctness.
+
+Automatic detection assumes a single uniform straight streak of 3–20 px.
+Small inputs under 96 px on either side, low texture, competing motion,
+compression and missed focus can leave no reliable estimate. Real camera
+shake may curve or vary across the frame. An inconclusive result leaves
+Wiener's input unchanged and records a warning. A missing or disabled
+producer blocks Auto motion until restored or the mode changes.
+[Verification](verification/motion-analysis.md)
+
+## Detect missed focus
+
+1. Add **Detect missed focus** before **Deblur (Wiener)** or
+   **Deblur (Richardson–Lucy)**. Try one deblurring stage at a time.
+2. Leave **Measure** on **Whole image** or add **Face detection (YuNet)**
+   before the detector and select **Detected faces**. This changes where the
+   radius is measured. The correction applies to the whole image in both modes.
+3. Set **Blur type** to **Auto defocus** in the deblurring stage. Use
+   **Preview in pipeline** to see the estimate and check detail at 100%.
+   Inspect skin texture, catchlights and already sharp areas. Reduce blending
+   if grain or halos increase. Choose **Gaussian** to use the saved manual
+   radius. Noise control or iteration count remains adjustable in either mode.
+
+`analysis.defocus_blur` v1 runs locally on CPU with NumPy. It preserves
+pixels and metadata and supplies `image.defocus_blur` v1. The radius is
+the Gaussian standard deviation used by both filters in native image pixels.
+It is a correction estimate. A single image cannot establish why it looks
+soft or identify the camera's physical focus error.
+
+The detector samples up to 36 native-resolution patches per measured region,
+looks for frequency loss consistent with Gaussian or circular blur and checks
+edge widths when the spectrum is inconclusive. The initial automatic range
+is 0.7–5 px. Signal strength indicates agreement between samples and is
+uncalibrated. JPEG artifacts, grain and naturally soft edges can distort it.
+
+Insufficient detail, crops smaller than 96 px on either side, detected straight
+motion, an unsupported radius or conflicting evidence can leave no estimate.
+Face mode also requires at least one detection and consistent estimates across
+faces. Inconclusive results leave the consumer's input unchanged with a warning.
+Missing required stages block automatic processing until the dependency or
+setting is corrected. [Verification](verification/defocus-analysis.md)
+
 ## High Pass and Low Pass
 
 **Low Pass** (`core.low_pass` v1) softens fine texture by applying a Gaussian

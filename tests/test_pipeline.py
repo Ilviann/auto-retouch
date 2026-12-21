@@ -566,17 +566,18 @@ class PipelineTests(unittest.TestCase):
 import sys
 class RejectHeavy:
     def find_spec(self, fullname, *args):
-        if fullname.startswith(('PySide6', 'shiboken6', 'onnxruntime', 'numpy')):
+        if fullname.startswith(('PySide6', 'shiboken6', 'onnxruntime', 'torch', 'numpy')):
             raise RuntimeError('Heavy import crossed boundary: ' + fullname)
 sys.meta_path.insert(0, RejectHeavy())
 from retouching_tool.application.pipeline_service import PipelineService
-from retouching_tool.pipeline.registry import reference_registry
+from retouching_tool.pipeline.registry import application_registry, reference_registry
 from retouching_tool.pipeline.executor import StageSession
 from retouching_tool.pipeline.image_state import ImageState
 from retouching_tool.pipeline.definition import parse_pipeline
 registry = reference_registry()
 parse_pipeline({'schema_version': 1, 'name': 'Headless', 'stages': []}, registry)
 assert len(registry.descriptors()) == 2
+assert any(d.operation == 'retouch.deblur_restormer_motion' for d in application_registry().descriptors())
 """
         result = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -103,7 +103,11 @@ class ModelLibraryTests(unittest.TestCase):
         self.assertEqual(self.paths[0].read_bytes(), b"keep this")
 
     def test_download_rejects_non_publisher_urls_and_unknown_refs(self):
+        _check_url("https://release-assets.githubusercontent.com/github-production-release-asset/example")
         for url in ("http://huggingface.co/path", "https://evilmodelscope.ai/a", "https://hf.co@foo.org/x",
+                    "https://github.com/other/Restormer/releases/download/weights.pth",
+                    "https://github.com/swz30/Restormer/blob/main/file.pth",
+                    "https://release-assets.githubusercontent.com.example.org/download",
                     "file:///C:/bad", "https://hf.co:5000"):
             with self.assertRaises(RetouchingError):
                 _check_url(url)
@@ -181,7 +185,7 @@ class ModelLibraryTests(unittest.TestCase):
 
     def test_desktop_download_verifies_stage_without_activation(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+        from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
         from retouching_tool.ui.qt.main_window import MainWindow
         from retouching_tool.ui.qt.models_dialog import ModelsDialog
         self.fixture()
@@ -202,6 +206,7 @@ class ModelLibraryTests(unittest.TestCase):
             dialog = window.findChild(ModelsDialog)
             wait_until_idle()
             row = dialog.rows["example"]
+            self.assertEqual(row.findChild(QLabel, "nonCommercial").text(), "non-commercial")
             self.assertTrue(row.action.isEnabled())
             with patch(STREAM, side_effect=[BytesIO(d) for d in self.data]):
                 row.action.click()

@@ -12,6 +12,8 @@ PERSON_FOREGROUND = ContextSpec("person.foreground", 1)
 EXPOSED_SKIN = ContextSpec("skin.exposed", 1)
 FACE_REGIONS = ContextSpec("face.regions", 1, pixel_sensitive=False)
 FACIAL_FEATURES = ContextSpec("face.protected_features", 1, pixel_sensitive=False)
+MOTION_BLUR = ContextSpec("image.motion_blur", 1)
+DEFOCUS_BLUR = ContextSpec("image.defocus_blur", 1)
 MAX_FOREGROUND_GRID = 512
 
 
@@ -27,6 +29,43 @@ class SourceMetadata:
         if (not isinstance(self.source_id, str) or not self.source_id
                 or any(type(value) is not bytes for value in (self.exif, self.icc_profile, self.xmp, self.iptc))):
             raise ValueError("Source metadata requires an identity and immutable EXIF/profile/XMP/IPTC bytes")
+
+
+@dataclass(frozen=True)
+class MotionEstimate:
+    """A straight streak in oriented source pixels, or an explicit inconclusive measurement."""
+
+    length_px: float | None
+    angle_degrees: float | None
+    patches: int
+    reason: str = ""
+
+    def __post_init__(self):
+        if type(self.patches) is not int or not 0 <= self.patches <= 36:
+            raise ValueError("Invalid motion sample count")
+        if self.reason in ("insufficient detail", "ambiguous motion", "outside supported range"):
+            if self.length_px is not None or self.angle_degrees is not None:
+                raise ValueError("An inconclusive measurement cannot specify a motion kernel")
+        elif (self.reason != "" or not self.patches
+              or type(self.length_px) not in (int, float) or not 3 <= self.length_px <= 20
+              or type(self.angle_degrees) not in (int, float) or not 0 <= self.angle_degrees < 180):
+            raise ValueError("Invalid motion estimate")
+
+
+@dataclass(frozen=True)
+class DefocusEstimate:
+    """Equivalent Gaussian sigma in native pixels, or a reason to leave the image alone."""
+
+    radius_px: float | None
+    reason: str = ""
+
+    def __post_init__(self):
+        if self.reason in ("insufficient detail", "no clear defocus", "inconsistent blur",
+                           "directional motion", "outside supported range", "no detected faces"):
+            if self.radius_px is not None:
+                raise ValueError("An inconclusive measurement cannot specify a blur radius")
+        elif self.reason != "" or type(self.radius_px) not in (int, float) or not .5 <= self.radius_px <= 5:
+            raise ValueError("Invalid defocus estimate")
 
 
 @dataclass(frozen=True)
@@ -141,7 +180,8 @@ class ContextEntry:
     geometry_revision: int
     width: int
     height: int
-    value: ImageStatistics | PersonForegroundMask | ExposedSkinMask | FaceRegions | FacialFeatureMask | tuple[float, ...]
+    value: (ImageStatistics | MotionEstimate | DefocusEstimate | PersonForegroundMask | ExposedSkinMask
+            | FaceRegions | FacialFeatureMask | tuple[float, ...])
     source_id: str = ""
     producer_settings_hash: str = ""
     confidence: float | None = None
@@ -164,14 +204,24 @@ class ContextEntry:
             raise ValueError("Face region context requires a typed payload")
         if isinstance(self.value, FacialFeatureMask) != (self.spec.key == FACIAL_FEATURES.key):
             raise ValueError("Facial feature protection requires a typed mask")
-        if isinstance(self.value, (ExposedSkinMask, FaceRegions, FacialFeatureMask)) and (
+        if isinstance(self.value, MotionEstimate) != (self.spec.key == MOTION_BLUR.key):
+            raise ValueError("Motion blur context requires a typed estimate")
+        if isinstance(self.value, DefocusEstimate) != (self.spec.key == DEFOCUS_BLUR.key):
+            raise ValueError("Defocus context requires a typed estimate")
+        if isinstance(self.value, (MotionEstimate, DefocusEstimate)):
+            expected = MOTION_BLUR if isinstance(self.value, MotionEstimate) else DEFOCUS_BLUR
+            if (self.spec != expected or self.model_ref is not None
+                    or type(self.confidence) not in (float, int)
+                    or (self.confidence == 0) != bool(self.value.reason)):
+                raise ValueError("Invalid blur estimate version, model or confidence")
+        if isinstance(self.value, (ExposedSkinMask, FaceRegions, FacialFeatureMask, MotionEstimate, DefocusEstimate)) and (
                 not all(isinstance(v, str) and v for v in (self.source_id, self.producer_id, self.producer_operation))
                 or type(self.producer_version) is not int or self.producer_version < 1
                 or not isinstance(self.producer_settings_hash, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", self.producer_settings_hash)
                 or not all(type(v) is int and v > 0 for v in (self.width, self.height))
                 or not all(type(v) is int and v >= 0 for v in (self.geometry_revision, self.pixel_revision))):
-            raise ValueError("Invalid region context provenance or image dimensions")
+            raise ValueError("Invalid context provenance or image dimensions")
         if isinstance(self.value, FaceRegions) and (self.spec != FACE_REGIONS
                 or any(face.right > self.width or face.bottom > self.height for face in self.value.regions)):
             raise ValueError("Invalid face region provenance, version or bounds")
@@ -181,7 +231,8 @@ class ContextEntry:
                        or any(max(p[::2]) >= self.width or max(p[1::2]) >= self.height for p in face.contours)
                        for face in self.value.faces)):
             raise ValueError("Invalid facial feature mask version, model or image coordinates")
-        if not isinstance(self.value, (ImageStatistics, PersonForegroundMask, ExposedSkinMask, FaceRegions, FacialFeatureMask)) and not (
+        if not isinstance(self.value, (ImageStatistics, MotionEstimate, DefocusEstimate, PersonForegroundMask,
+                                      ExposedSkinMask, FaceRegions, FacialFeatureMask)) and not (
                 isinstance(self.value, tuple) and all(type(v) in (int, float) and math.isfinite(v) for v in self.value)):
             raise ValueError("Context payload must be immutable typed data")
 

@@ -40,6 +40,10 @@ STYLE = """
     QSplitter::handle { background: #323438; }
     QSplitter::handle:hover { background: palette(highlight); }
     QLabel#sectionTitle, QLabel#jobHeading { font-weight: 600; }
+    QLabel#nonCommercial {
+        color: #ffda92; background: #43331f; border: 1px solid #936d38;
+        border-radius: 5px; padding: 1px 6px; font-weight: 600;
+    }
     QFrame#appBar QPushButton { icon-size: 19px; }
     QLabel#stageNumber, QLabel#stageSummary, QLabel#stageVersion, QLabel#batchSourceSummary,
     QLabel#previewTarget, QLabel#draftScope, QLabel#previewStatistics, QLabel#photoInfo,

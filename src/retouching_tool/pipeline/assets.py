@@ -34,10 +34,16 @@ class ModelManifest:
     backends: tuple[str, ...]
     publisher_url: str
     commercial_use_evidence: str
+    commercial_use_confirmed: bool = False
 
     def __post_init__(self):
-        if not self.files or not self.version or not self.commercial_use_evidence or not self.publisher_url.startswith("https://"):
-            raise ValueError("Model manifests require files, version, publisher page, and commercial-use evidence")
+        if (not self.files or not self.version or not self.commercial_use_evidence.strip()
+                or not self.publisher_url.startswith("https://") or type(self.commercial_use_confirmed) is not bool):
+            raise ValueError("Model manifests require files, version, publisher page, and checkpoint usage terms")
+
+    @property
+    def license_warning(self):
+        return "" if self.commercial_use_confirmed else self.commercial_use_evidence
 
 
 @dataclass(frozen=True)
@@ -63,6 +69,12 @@ class ModelCatalog:
 
     def manifest(self, ref) -> ModelManifest | None:
         return self._models.get(ref)
+
+    def license_warning(self, ref):
+        if ref is None:
+            return ""
+        model = self.manifest(ref)
+        return model.license_warning if model else "Checkpoint usage rights have not been verified."
 
     @staticmethod
     def _stamp(info):

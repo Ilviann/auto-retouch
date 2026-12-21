@@ -25,7 +25,8 @@ MODEL = ModelManifest(
                f"{DOWNLOAD}/joint_20210926.pth", 227_618_450)),
     ("cpu", "cuda"), "https://www.modelscope.ai/models/iic/cv_unet_skin_retouching_torch",
     "Publisher model repository license: Apache License 2.0. "
-    "https://www.modelscope.ai/models/iic/cv_unet_skin_retouching_torch/resolve/master/README.md")
+    "https://www.modelscope.ai/models/iic/cv_unet_skin_retouching_torch/resolve/master/README.md",
+    commercial_use_confirmed=True)
 DESCRIPTOR = OperationDescriptor("retouch.alibaba_skin", 1, "Alibaba skin retouching",
     parameters=(Parameter("strength", "Strength", 1, 0, 1),
                 BooleanParameter("use_face_rects", "Use face rects from context", True, FACE_REGIONS.key),

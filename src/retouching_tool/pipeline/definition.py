@@ -104,6 +104,17 @@ class ContextSpec:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ContextChoiceParameter(ChoiceParameter):
+    """Each listed choice requires its own upstream measurement."""
+
+    requirements: tuple[tuple[str, ContextSpec], ...]
+
+    def __post_init__(self):
+        if any(choice not in self.choices for choice, _ in self.requirements):
+            raise ValueError("Context-dependent choices must be selectable")
+
+
+@dataclass(frozen=True, kw_only=True)
 class MaskTargetParameter(BooleanParameter):
     """Select an upstream mask as the required target, overriding optional regions."""
 
@@ -157,7 +168,10 @@ class OperationDescriptor:
 
     def active_required_inputs(self, stage):
         mask = self.selected_mask(stage)
-        return (*self.requires, mask) if mask is not None else self.requires
+        required = (*self.requires, mask) if mask is not None else self.requires
+        return required + tuple(spec for p in self.parameters
+                                if isinstance(p, ContextChoiceParameter)
+                                for choice, spec in p.requirements if stage.parameter(p.name) == choice)
 
     def execution_backend(self, onnx_backend, pytorch_backend):
         if self.inference_runtime == "cpu":
@@ -172,6 +186,7 @@ class OperationDescriptor:
 # These settings extend existing v1 stages. Their defaults reproduce the
 # original behavior, including the settings and contract hashes in saved jobs.
 LEGACY_STAGE_DEFAULTS = {
+    ("core.deblur_richardson_lucy", 1): {"blur_type": "Gaussian"},
     ("retouch.skin_shine_reduction", 1): {"protect_features": True},
     ("analysis.face_detection", 1): {"expand_pixels": 0},
     ("retouch.alibaba_skin", 1): {"use_face_rects": True},

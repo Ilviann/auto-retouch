@@ -125,6 +125,19 @@ and use **Save JSON…** to place an editable copy in that folder.
   A later producer of the same key replaces it, including when it produces an empty
   result. Each output retains its source, producer and original pixel revision.
   A geometry change requires outputs aligned with the new coordinate frame.
+- A choice can require a context input. Choosing **Auto motion** in Wiener
+  requires an earlier enabled **Detect motion blur**. Both preflight and
+  preview validation use the active choice. A valid but inconclusive result
+  replaces any previous estimate for the image. The Wiener stage warns and
+  preserves its input in this case. Manual modes ignore the measurement.
+- **Auto defocus** in Wiener or Richardson–Lucy requires **Detect missed
+  focus**. Its default **Whole image** setting has no dependencies.
+  **Detected faces** requires compatible face rectangles. The detector
+  writes `image.defocus_blur` v1 with the Gaussian radius in native pixels
+  or a reason for skipping. Each consumer uses this photo's measurement
+  and warns when skipping. The staged artifact stores the typed estimate,
+  source, coordinate frame, producer settings and signal strength. Saved
+  Richardson–Lucy stages without a blur type retain manual Gaussian behavior.
 - `model_ref` resolves to a local asset manifest containing version, checksum, and
   runtime requirements under the configured checkpoint folder. Runtime backends
   must support Python 3.14.
@@ -232,6 +245,14 @@ list. Model availability and the enabled flag are separate aspects of stage stat
 | Manually skipped | Off control, skipped status; parameters retained | Does not run. |
 | Model unavailable | Automatically off, error icon/text, missing-file details | Cannot be enabled or previewed until required assets validate. |
 | Required context blocked | Dependency error naming the missing/disabled producer | Does not run while enabled and unresolved; fix the dependency or turn the consumer off. |
+
+**Non-commercial** marks a checkpoint whose commercial use is restricted or
+unconfirmed. The operation picker, AI models window and stage card show the
+label, including on collapsed, disabled and unavailable cards. Hover over the
+label or open model details for the reason. The label is informational.
+Exclude marked stages from paid photography. Personal use still requires
+permission under the checkpoint terms. The local model catalog determines
+the label on load and recheck. Portable JSON cannot override it.
 
 For missing model files, show a concise error on the stage card, with exact asset
 names/versions and expected paths in expandable details. Explain which files are

@@ -19,6 +19,7 @@ MODEL = ModelManifest(
                f"{PUBLISHER}/resolve/337d58218b5b1cc597ca3c67360880b920f6ce7b/onnx/model.onnx", 4_920_995),),
     ("cpu", "directml", "cuda"), PUBLISHER,
     f"Google FaceMesh V2 weights and the ONNX conversion are Apache-2.0: {PUBLISHER}#license",
+    commercial_use_confirmed=True,
 )
 DESCRIPTOR = OperationDescriptor(
     "analysis.protect_facial_features", 1, "Protect facial features", parameters=SCALING_PARAMETERS,
