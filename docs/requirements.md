@@ -100,6 +100,12 @@ presets rather than fixed processing paths.
 | U88 | Keep text fields, buttons and other controls dark and readable in the Dark theme. Offer Small (80 px), Medium (160 px) and Large (320 px) thumbnails. |
 | U89 | Use the approved dark-only design for Auto ReTouch in the current PySide6 desktop, preserving the workspace and preview workflows. |
 | U90 | Extend both scaling menus with Bicubic, Mitchell–Netravali, Lanczos 2 and Lanczos 3. Add Area averaging and Gaussian for reductions and Bicubic smoother and Catmull–Rom for enlargements. Explain each choice's advantages and drawbacks in the existing desktop style. Use ONNX where measured scaling speed is at least 1.2× the baseline. |
+| U91 | Provide Shadows and Highlights with manual tonal controls and Automatic Portrait Exposure with subject metering and background protection. Include a separate full-pipeline test preset for dim and overly bright portraits. |
+
+For U91 the metering thresholds, curve shapes and test strengths are evaluation
+choices. The photographer still needs to assess the results across lighting
+setups and natural skin tones. [Stage behavior](stages.md#automatic-portrait-exposure)
+and [verification](verification/portrait-exposure.md).
 
 U85–U87 were requested on 2026-12-14. The editable name `Exports`,
 the specific shortcuts, history and cache limits and the review tags are

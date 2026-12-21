@@ -1431,6 +1431,45 @@ class DesktopBatchTests(unittest.TestCase):
             self.close_window(window)
             self.assertEqual(grid.item(0).icon().cacheKey(), grid._placeholder.cacheKey())
 
+    def test_portrait_exposure_dependencies_and_manual_tone_sliders(self):
+        window, panel = self.open_window((self.source,))
+        self.wait_for_scan(panel, 1)
+        editor = panel.application.pipeline_service
+        manual = editor.add_operation("core.shadows_highlights", 1).definition.stages[-1]
+        auto = editor.add_operation("core.portrait_exposure", 1).definition.stages[-1]
+        page = window.pipeline_page
+        page._refresh_cards()
+        card = page.stage_cards[auto.id]
+        card.expand.setChecked(True)
+        self.assertIn("Face detection", card.notice.text())
+        self.assertIn("person.foreground", card.status_label.text())
+        self.assertIn("skin.exposed", card.status_label.text())
+        protection = card.parameters["background_protection"]
+        self.assertEqual(protection.entry.text(), "90%")
+        protection.slider.setValue(100)
+        self.assertEqual(editor.status.definition.stages[-1].parameter("background_protection"), 1)
+        card.toggle.click()
+        self.assertTrue(editor.status.executable)
+        card = page.stage_cards[manual.id]
+        card.expand.setChecked(True)
+        window.resize(790, 590)
+        self.qt.processEvents()
+        self.assertEqual(page.scroll.horizontalScrollBar().maximum(), 0)
+        highlights = card.parameters["highlights"]
+        highlights.slider.setValue(59)
+        self.assertEqual(editor.status.definition.stages[-2].parameter("highlights"), -41)
+        highlights.reset.click()
+        self.assertEqual(highlights.value(), 0)
+        card.preview.click()
+        dialog = panel._stage_preview
+        self.until(lambda: dialog.comparison.controls.isEnabled(), "tone preview unavailable")
+        dialog._controls["shadows"].entry.setValue(37)
+        self.until(lambda: dialog._rendered_parameters and dialog._rendered_parameters["shadows"] == 37,
+                   "shadow slider did not refresh the preview")
+        dialog.apply.click()
+        self.assertEqual(editor.status.definition.stages[-2].parameter("shadows"), 37)
+        dialog.close()
+
     def test_levels_editor_handles_histograms_and_point_pickers(self):
         path = self.source / "colors.png"
         Image.frombytes("RGB", (2, 1), bytes((18, 40, 60, 205, 230, 250))).save(path)

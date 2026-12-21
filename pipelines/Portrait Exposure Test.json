@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "name": "Portrait Exposure Test",
+  "stages": [
+    {
+      "id": "portrait-white-balance",
+      "operation": "core.white_balance",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "mode": "Automatic",
+        "blend": 0.35
+      }
+    },
+    {
+      "id": "portrait-faces",
+      "operation": "analysis.face_detection",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "threshold": 0.8,
+        "expand_pixels": 32
+      },
+      "model_ref": "opencv-yunet-2023mar"
+    },
+    {
+      "id": "portrait-people",
+      "operation": "analysis.person_foreground",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {},
+      "model_ref": "opencv-pphumanseg-2023mar"
+    },
+    {
+      "id": "portrait-skin",
+      "operation": "analysis.exposed_skin",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {},
+      "model_ref": "selfie-multiclass-256x256-onnx"
+    },
+    {
+      "id": "portrait-exposure",
+      "operation": "core.portrait_exposure",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "strength": 0.8,
+        "max_brighten": 2,
+        "max_darken": 2,
+        "shadow_recovery": 0.6,
+        "highlight_compression": 0.7,
+        "background_protection": 1,
+        "preserve_detail": true,
+        "protect_clipping": true
+      }
+    },
+    {
+      "id": "portrait-tone",
+      "operation": "core.shadows_highlights",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "exposure": 0,
+        "highlights": -6,
+        "shadows": 7,
+        "whites": 0,
+        "blacks": 0,
+        "contrast": 0
+      }
+    },
+    {
+      "id": "portrait-blemishes",
+      "operation": "retouch.alibaba_blemish_cleanup",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "strength": 0.5,
+        "use_face_rects": true,
+        "preserve_detail": true
+      },
+      "model_ref": "alibaba-blemish-cleanup"
+    },
+    {
+      "id": "portrait-smoothing",
+      "operation": "retouch.alibaba_skin_tone_smoothing",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "strength": 0.3,
+        "use_face_rects": true,
+        "preserve_detail": true
+      },
+      "model_ref": "alibaba-skin-tone-smoothing"
+    },
+    {
+      "id": "portrait-evening",
+      "operation": "retouch.local_skin_tone_evening",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "strength": 0.35,
+        "radius": 16,
+        "max_shift": 4
+      }
+    }
+  ]
+}

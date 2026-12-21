@@ -26,6 +26,11 @@ class Parameter:
 
 
 @dataclass(frozen=True)
+class RangeParameter(Parameter):
+    """A continuous adjustment intended for scrubbing across its full range."""
+
+
+@dataclass(frozen=True)
 class IntegerParameter:
     name: str
     label: str

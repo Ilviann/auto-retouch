@@ -9,7 +9,10 @@ from PySide6.QtWidgets import (
 )
 
 from ...config import SCALING_METHODS, ScalingSettings
-from ...pipeline.definition import BLEND, BLEND_MODE, BooleanParameter, ChoiceParameter, IntegerParameter, MaskTargetParameter, Parameter, ScalingParameter
+from ...pipeline.definition import (
+    BLEND, BLEND_MODE, BooleanParameter, ChoiceParameter, IntegerParameter, MaskTargetParameter,
+    Parameter, RangeParameter, ScalingParameter,
+)
 from ...pipeline.image_state import EXPOSED_SKIN, FACE_REGIONS, FACIAL_FEATURES, PERSON_FOREGROUND
 from .icons import icon
 from .levels_editor import INPUT, OUTPUT, LevelsEditor
@@ -118,6 +121,12 @@ class PercentEntry(QDoubleSpinBox):
         return state, text, pos
 
 
+class RangeEntry(QDoubleSpinBox):
+    def textFromValue(self, value):
+        locale = self.locale()
+        return locale.toString(value, "f", self.decimals()).rstrip(locale.zeroDigit()).removesuffix(locale.decimalPoint())
+
+
 class AmountControl(QWidget):
     """One exact draft value per committed gesture. Never round a loaded value during display."""
 
@@ -131,15 +140,21 @@ class AmountControl(QWidget):
         row.setSpacing(4)
         self.slider = QSlider(Qt.Orientation.Horizontal, objectName=f"{name}Slider")
         self.slider.setAccessibleName(parameter.label)
-        self.slider.setRange(0, 100)
+        span = parameter.maximum - parameter.minimum
+        steps = int(span) if span >= 100 else 100
+        self.slider.setRange(0, steps)
         self.slider.setTracking(False)
         self.slider.setMinimumWidth(54)
-        entry = PercentEntry if (parameter.minimum, parameter.maximum) == (0, 1) else QDoubleSpinBox
-        self.entry = entry(objectName=f"parameter-{name}", decimals=6, singleStep=.01)
+        entry = PercentEntry if (parameter.minimum, parameter.maximum) == (0, 1) else RangeEntry
+        self.entry = entry(objectName=f"parameter-{name}", decimals=6, singleStep=1 if span >= 100 else .01)
+        self.entry.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.entry.setRange(parameter.minimum, parameter.maximum)
         self.entry.setKeyboardTracking(False)
         self.entry.setAccessibleName(f"Exact {parameter.label.lower()}")
-        self.entry.setMinimumWidth(self.fontMetrics().horizontalAdvance("99.9999%") + 16)
+        entry_width = self.fontMetrics().horizontalAdvance("99.9999%") + 16
+        self.entry.setMinimumWidth(entry_width)
+        if entry is RangeEntry:
+            self.entry.setMaximumWidth(entry_width)
         self.reset = QToolButton(icon=icon("refresh"), autoRaise=True, accessibleName=f"Reset {parameter.label.lower()}")
         self.reset.setToolTip(f"Reset to {parameter.default:.0%}" if entry is PercentEntry else
                               f"Reset to {parameter.default:g}")
@@ -154,14 +169,17 @@ class AmountControl(QWidget):
         self.entry.valueChanged.connect(self.setValue)
         self.reset.clicked.connect(lambda: self.setValue(parameter.default))
         self.setValue(parameter.default)
-        hint = ("Blending mixes this result with the input. Zero keeps the input." if parameter == BLEND
-                else "Strength changes the operation before blending.")
+        hint = parameter.label
+        if parameter == BLEND:
+            hint = "Blending mixes this result with the input. Zero keeps the input."
+        elif name == "strength":
+            hint = "Strength changes the operation before blending."
         self.slider.setToolTip(hint)
         self.entry.setToolTip(hint)
 
     def _amount(self, step):
         p = self._parameter
-        return p.minimum + (p.maximum - p.minimum) * step / 100
+        return p.minimum + (p.maximum - p.minimum) * step / self.slider.maximum()
 
     def _display(self, step):
         with QSignalBlocker(self.entry):
@@ -175,14 +193,15 @@ class AmountControl(QWidget):
         changed = value != self._value
         self._value = value
         with QSignalBlocker(self.slider), QSignalBlocker(self.entry):
-            self.slider.setValue(round(100 * (value - p.minimum) / (p.maximum - p.minimum)))
+            self.slider.setValue(round(self.slider.maximum() * (value - p.minimum) / (p.maximum - p.minimum)))
             self.entry.setValue(value)
         if changed:
             self.valueChanged.emit(value)
 
 
 def parameter_control(parameter):
-    if parameter == BLEND or isinstance(parameter, Parameter) and parameter.name == "strength":
+    if (isinstance(parameter, RangeParameter) or parameter == BLEND
+            or isinstance(parameter, Parameter) and parameter.name == "strength"):
         return AmountControl(parameter)
     if isinstance(parameter, BooleanParameter):
         label = "Protect facial features" if parameter.name == "protect_features" else parameter.label
@@ -206,7 +225,7 @@ def parameter_control(parameter):
     return control
 
 
-def add_parameter_row(form, parameter, control):
+def add_parameter_row(form, parameter, control, amount_width=0):
     if isinstance(control, ScalingControl):
         control.add_to(form, parameter.label)
     elif isinstance(control, BooleanControl):
@@ -214,7 +233,7 @@ def add_parameter_row(form, parameter, control):
     elif isinstance(control, AmountControl):
         label = QLabel(parameter.label.removesuffix(" (0–1)"))
         label.setBuddy(control)
-        label.setMinimumWidth(max(label.fontMetrics().horizontalAdvance(t) for t in ("Strength", "Blending")))
+        label.setMinimumWidth(amount_width)
         row = QHBoxLayout()
         row.setSpacing(10)
         row.addWidget(label)
@@ -227,6 +246,8 @@ def add_parameter_row(form, parameter, control):
 def populate_parameter_form(form, descriptor, controls, *, preview=False):
     levels = None
     parameters = descriptor.editable_parameters
+    amount_width = max((controls[p.name].fontMetrics().horizontalAdvance(p.label.removesuffix(" (0–1)"))
+                        for p in parameters if isinstance(controls[p.name], AmountControl)), default=0)
     if "strength" in controls:
         # Keep the two amount sliders together in the card and the preview inspector.
         order = ("strength", "blend", "blend_mode")
@@ -237,7 +258,7 @@ def populate_parameter_form(form, descriptor, controls, *, preview=False):
                 levels = LevelsEditor(controls, preview=preview)
                 form.addRow(levels)
         else:
-            add_parameter_row(form, parameter, controls[parameter.name])
+            add_parameter_row(form, parameter, controls[parameter.name], amount_width)
     return levels
 
 
@@ -540,6 +561,14 @@ class StageCard(QFrame):
         values = dict(status.stage.parameters)
         parts = [] if status.stage.enabled else ["Off"]
         for p in self.descriptor.parameters:
+            if isinstance(p, RangeParameter) and p.minimum < 0:
+                edits = [f"{param.label.split(' (')[0]} {values[param.name]:+g}"
+                         for param in self.descriptor.parameters
+                         if isinstance(param, RangeParameter) and values[param.name] != param.default]
+                parts.extend(edits[:2] or ["Neutral"])
+                if len(edits) > 2:
+                    parts.append(f"+{len(edits) - 2} more")
+                break
             if isinstance(p, (ChoiceParameter, Parameter, IntegerParameter)):
                 value = values[p.name]
                 if isinstance(p, ChoiceParameter):

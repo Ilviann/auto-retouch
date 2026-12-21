@@ -50,6 +50,62 @@ Place it before image statistics or AI analysis so those stages measure the
 corrected pixels. The target band and defaults are provisional and may need
 adjustment for intentional lighting or grading. See [verification](verification/auto-exposure.md).
 
+## Automatic Portrait Exposure
+
+Place **Face detection (YuNet)**, **Person foreground (AI)** and **Exposed Skin
+Mask** upstream. Use **Preview in pipeline** to inspect the proposed exposure
+shift and the number of faces metered. Choose **Show affected pixels** to check
+the boundary around hair and clothing. Use the stage before retouching.
+
+`core.portrait_exposure` v1 reads the current pixels and the most recent aligned
+`face.regions`, `person.foreground` and `skin.exposed` v1 outputs. Missing
+or incompatible inputs block the stage. For each detected face it measures
+facial skin inside the person mask and the face bounds, respecting any supplied
+face mask. The CPU samples at most 768 × 768 pixel centers. At least 12 samples
+and half the selected area must have linear luminance between 0.003 and 0.985.
+
+The median and 85th percentile must both be low (below 0.27 and 0.38) or both
+high (above 0.43 and 0.60) to suggest a correction. The brightness of the
+background, people and body skin helps estimate the lift for backlit portraits.
+One median shift across usable faces preserves relative lighting across the
+group. Opposing directions or no usable face produce a warning and leave this
+stage's input unchanged. The stage also warns if at least 5% of a metered
+face's samples have a saturated channel when applying a correction.
+
+| Control | Initial value | Effect |
+| --- | --- | --- |
+| Strength | 80% | Scales the proposed shift after limiting it. Zero bypasses the stage. |
+| Max brightening / Max darkening | 2 EV each | Independent positive limits from 0 to 3 stops. Zero disables that direction. |
+| Shadow recovery | 60% | Lifts darker tones more or protects them during darkening. |
+| Highlight compression | 70% | Reduces the lift in bright areas or brings highlights down more. |
+| Background protection | 90% | At 100% the edit stays inside the feathered person mask. At 0% the same curve covers the frame. |
+| Preserve local contrast | On | Uses local illumination to select the tonal range. Turn off to use each pixel's luminance directly. |
+| Protect against clipping | On | Gradually reduces positive gain near a channel limit. Turning this off can clip colors. |
+
+The preview EV is the base shift before tonal weighting, mask coverage and
+stage blending. Detection errors and deliberately dark or bright lighting can
+mislead the estimate. Review unfamiliar lighting and skin tones at 100%.
+
+## Shadows and Highlights
+
+`core.shadows_highlights` v1 works on the whole incoming photo without analysis
+or model files. **Exposure** adjusts overall brightness from −3 to +3 EV.
+**Shadows** and **Highlights** adjust the darker and lighter ranges.
+**Blacks** and **Whites** shape the extremes. **Contrast** expands or compresses
+tones around middle gray. These five adjustments run from −100 to +100.
+All six start at zero and together preserve the input exactly at those settings.
+Positive Shadows can reveal noise. Darkening a flat white area cannot restore
+missing detail. This manual stage also affects the background when used after
+the automatic one.
+
+Both stages apply a common RGB gain in linear light at native resolution. A
+guided filter separates local illumination from finer variations in log
+luminance. The automatic stage also refines the person mask with this guide
+and protects near-neutral whites along a bright backdrop. The renderer uses
+overlapping tiles on the prepared ONNX Runtime device (CPU, DirectML or CUDA).
+Neither stage needs additional weights. Both preserve geometry, metadata and
+compatible upstream context. [Verification](verification/portrait-exposure.md).
+
 ## Adaptive exposure correction (IAT)
 
 Choose **Add operation → Adaptive exposure correction (IAT)**. The stage estimates

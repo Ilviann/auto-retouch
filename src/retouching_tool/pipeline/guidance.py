@@ -39,7 +39,10 @@ def target_text(descriptor, stage, sources, *, standalone=False):
     for spec in required:
         name = NAMES.get(spec, spec.key)
         source = sources.get(spec)
-        parts.append(f"{name} · {source.label}" if source else f"Needs {name.lower()}")
+        if source and len(required) > 1:
+            parts.append(f"{name} #{source.position}")
+        else:
+            parts.append(f"{name} · {source.label}" if source else f"Needs {name.lower()}")
     if FACE_REGIONS in active:
         source = sources.get(FACE_REGIONS)
         if source:
