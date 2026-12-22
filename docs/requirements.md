@@ -18,7 +18,7 @@ presets rather than fixed processing paths.
 | U06 | Separate Natural and Beauty presets. |
 | U07 | Minimum GPU class is consumer RTX 20-series with at least 6 GB VRAM. |
 | U08 | A couple of hours of unattended background work is acceptable. No hard processing-time limit is specified; the computer need not serve other tasks during processing. |
-| U09 | An editable ordered list of operations with add, remove, reorder, and separate parameter panels. **Add operation** lists cards alphabetically by display name. A search field at the top filters cards by operation name as the user types. Each card shows the operation name, version, and input and output types. Conventional stages show “Conventional on” followed by their runtime. AI stages show their runtime and model. Removing a stage requires confirmation. |
+| U09 | An editable ordered list of operations with add, remove, reorder, and separate parameter panels. **Add operation** offers a task browser and an alphabetical list, with live search. Select a compact row to see the version, input and output types and processing details. Conventional stages show “Conventional on” followed by their runtime. AI stages show their runtime and model. Removing a stage requires confirmation. |
 | U10 | Operations can use conventional image processing or local neural-network checkpoints. Auto contrast, red-eye correction, and skin-texture correction are example operations. |
 | U11 | Save and load pipeline settings as JSON files. |
 | U12 | Automatically restore the last-used pipeline at application startup. |
@@ -105,6 +105,13 @@ presets rather than fixed processing paths.
 | U93 | Offer multiple independently selectable deblurring stages for different conventional algorithms and AI models. |
 | U94 | Detect motion blur direction and length per photo in a separate analysis stage and expose the measurement to Wiener deblurring. |
 | U95 | Estimate missed-focus blur radius per photo in a separate stage and expose it to Wiener and Richardson–Lucy deblurring. |
+| U96 | Keep the current desktop style. Let users discover operations by task, effect, everyday search terms or model, inspect before adding, and return to favorites or recent choices. Offer explicit, undoable additions with required analyses and help resolve existing dependencies in the right order. Support repeated and in-place insertion, stage and blocker navigation, collapse all, preview scope guidance and review of filtered photos without losing the contact sheet filter. |
+
+For U96 the six task names, search vocabulary, keyboard shortcuts, recent
+history limit and fixed review set while a preview is open are implementation
+choices. The selected task browser updates the earlier U09 layout. See
+[editor behavior](pipeline.md#finding-and-inserting-operations) and
+[verification](verification/operation-browser.md).
 
 For U95 the initial design uses a shared Gaussian radius. Whole-image
 measurement, optional measurement on detected faces, automatic thresholds

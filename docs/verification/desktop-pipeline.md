@@ -1,16 +1,12 @@
 # Desktop pipeline editor
 
-**Add operation** opens a scrollable picker with one card per registered
-operation version and model choice, sorted alphabetically by display name.
-The search field takes focus when the picker opens. Type any part of a name
-to filter the cards regardless of case. Enter adds the first match, and
-clearing the field restores the full list.
-Cards show required, optional and setting-dependent inputs and outputs.
-For conventional stages, the Processing row names the runtime, for example
-“Conventional on CPU” or “Conventional on ONNX”. AI cards show the runtime,
-supported devices and model.
-Click a card or focus it and press Enter to append the operation. Escape or
-Cancel dismisses the picker.
+**Add operation** opens the [task browser](operation-browser.md) with one
+row per registered operation version and model choice. Search takes focus.
+Click a row to inspect its inputs, outputs, runtime, model and target. Enter
+or double-click adds one operation. Use the explicit grouped action to add
+the listed required analyses too. The earlier picker checks below describe
+the interface at the time of those tests.
+
 Each stage card shows Move up, Move down and Remove to the left of the fold
 button. Moving a stage preserves its expanded or folded state. Remove asks for
 confirmation with the stage's current position and name. Cancel is the default.

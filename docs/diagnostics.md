@@ -14,6 +14,11 @@ issues include their captured technical cause. The initial Qt cards expose
 readiness and command errors and retain a diagnostics-storage warning after a
 command.
 
+An invalid saved favorites or recent list emits `OPERATION_BROWSER_INVALID`
+with the state path and cause. Failed favorites and insertion commands use
+`PIPELINE_COMMAND_FAILED` with operation, version, model and any insertion
+anchor. Existing stage asset and context events describe the validated result.
+
 The 3b artifact store adds `ARTIFACT_COMMITTED`, `ARTIFACT_VALIDATED`,
 `ARTIFACT_WRITE_FAILED`, `ARTIFACT_INVALID`, `ARTIFACT_STORE_FAILED` and explicit
 retirement/collection outcomes. Write/read failures preserve technical causes and

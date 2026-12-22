@@ -377,11 +377,13 @@ class StageToggle(QCheckBox):
 
 class StageCard(QFrame):
     def __init__(self, stage_id, descriptor, *, on_enable, on_parameter, on_recheck, on_move, on_remove, on_preview,
-                 on_duplicate=None, on_reset=None, on_models=None):
+                 on_duplicate=None, on_reset=None, on_models=None, on_insert=None, on_fix=None):
         super().__init__(objectName=f"stage-{stage_id}")
         self.descriptor = descriptor
         self.setProperty("stageCard", True)
-        self.setSizePolicy(self.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Minimum)
+        # Use the actual wrapped height at the current panel width. Treating
+        # the narrow size hint as a minimum leaves blank space below long lists.
+        self.setSizePolicy(self.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Preferred)
         self.setAccessibleName(f"{descriptor.title}, version {descriptor.version}")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 8, 8, 9)
@@ -433,6 +435,12 @@ class StageCard(QFrame):
         self.notice.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.notice.hide()
         layout.addWidget(self.notice)
+        self.fix = None
+        if on_fix:
+            self.fix = QPushButton(objectName="fixStageInput", flat=True)
+            self.fix.clicked.connect(lambda: on_fix(stage_id))
+            self.fix.hide()
+            layout.addWidget(self.fix, alignment=Qt.AlignmentFlag.AlignLeft)
         body = QWidget()
         layout.addWidget(body)
         body.hide()
@@ -447,6 +455,10 @@ class StageCard(QFrame):
         self.settings.setAccessibleName("Stage settings menu")
         self.settings.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.menu = QMenu(self.settings)
+        if on_insert:
+            self.menu.addAction("Insert before…", lambda: on_insert(stage_id, True)).setObjectName("insertBefore")
+            self.menu.addAction("Insert after…", lambda: on_insert(stage_id, False)).setObjectName("insertAfter")
+            self.menu.addSeparator()
         self.model_page = None
         if descriptor.model_refs:
             self.link = self.menu.addAction("Open model page in browser", self._open_model_page)
@@ -531,6 +543,10 @@ class StageCard(QFrame):
         self.preview_pipeline.setToolTip("Compare this operation's input and output after earlier enabled stages.")
         self.preview_pipeline.clicked.connect(lambda: on_preview(stage_id, True))
         self._preview_ready = False
+        self.preview_hint = QLabel(objectName="hint", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.preview_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.preview_hint.hide()
+        layout.addWidget(self.preview_hint)
         self.set_preview_available(False)
         previews = QHBoxLayout()
         previews.addWidget(self.preview)
@@ -571,6 +587,7 @@ class StageCard(QFrame):
         self.preview_pipeline.setEnabled(available and self._preview_ready)
 
     def show_summary(self, status, number, modified, guide):
+        self.number.setFixedWidth(self.number.fontMetrics().horizontalAdvance("000*" if number >= 100 else "00*") + 2)
         self.number.setText(f"{number:02d}{'*' if modified else ''}")
         self.number.setToolTip("Changed since the last saved pipeline" if modified else f"Stage {number}")
         values = dict(status.stage.parameters)
@@ -617,9 +634,22 @@ class StageCard(QFrame):
             self.notice.style().polish(self.notice)
         self.notice.setText(note)
         self.notice.setVisible(bool(note))
+        if self.fix:
+            self.fix.setVisible(bool(not status.issues and (guide.suggestion or guide.producer)))
+            self.fix.setText(f"Show stage #{guide.producer.position}" if guide.producer else "Find operation…")
+            self.fix.setToolTip(guide.fix)
+        requires = bool(self.descriptor.active_required_inputs(status.stage))
+        emphasize = requires and not guide.needs and not status.issues
+        self.preview_hint.setVisible(requires and not status.issues)
+        self.preview_hint.setText("Standalone Preview has no analysis inputs. Use Preview in pipeline."
+                                  if emphasize else "Resolve the missing inputs above to preview this stage.")
+        if self.preview_pipeline.property("preferredPreview") != emphasize:
+            self.preview_pipeline.setProperty("preferredPreview", emphasize)
+            self.preview_pipeline.style().unpolish(self.preview_pipeline)
+            self.preview_pipeline.style().polish(self.preview_pipeline)
         self.preview_pipeline.setToolTip(guide.fix or guide.target)
         self.preview.setToolTip("This operation needs an earlier analysis. Choose Preview in pipeline."
-                                if self.descriptor.active_required_inputs(status.stage) else
+                                if requires else
                                 "Run this operation on the original selected photo.")
 
     def show_status(self, status, *, can_move_up, can_move_down, scaling=ScalingSettings()):
@@ -645,10 +675,13 @@ class StageCard(QFrame):
         self._preview_ready = not status.issues
         self.move_up.setEnabled(can_move_up)
         self.move_down.setEnabled(can_move_down)
-        text = {"ready": "", "skipped": "Off — settings retained", "blocked": "Error: required analysis context is missing",
+        text = {"ready": "", "skipped": "Off — settings retained", "blocked": "Missing inputs",
                 "unavailable": "Error: model or backend unavailable — stage is off"}[status.state]
+        if status.missing_inputs:
+            text += " · " + ", ".join(f"{spec.key} v{spec.version}" for spec in status.missing_inputs)
+        self.status_label.setToolTip("\n".join(status.dependency_errors))
         details = [text, *(f"{i.code} · {i.path}" if i.path and i.code == "MODEL_MISSING"
-                           else f"{i.code}: {i.message}" for i in status.issues), *status.dependency_errors]
+                           else f"{i.code}: {i.message}" for i in status.issues)]
         self.status_label.setText("\n".join(filter(None, details)))
         self.status_label.setVisible(bool(self.status_label.text()))
         self.paths = "\n".join(dict.fromkeys(str(i.path) for i in status.issues if i.path))

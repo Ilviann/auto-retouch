@@ -126,6 +126,20 @@ checkpoints lack confirmed commercial rights. The label appears in **Add
 operation**, **AI models** and on the stage card even when collapsed. Check
 the model details for terms and leave marked stages off for paid photography.
 
+Open **Add operation** to browse by task or search across all tasks. Try
+`glare`, `dark faces` or `camera shake`. Select a row to inspect its effect,
+target and requirements. For example, choose **Skin retouching → Skin shine
+reduction**. If the pipeline needs a mask, **Add with mask** inserts it first.
+**Add only**, Enter and double-click add just the selected operation. Undo
+removes a grouped addition in one step. Choose **Keep open** to continue adding
+operations, or use the star to save a favorite.
+
+Use the stage settings menu to **Insert before…** or **Insert after…**.
+The pipeline header lets you jump to a stage or collapse all cards. The
+blocked count at the bottom takes you to the next problem. **Find operation…**
+inserts the chosen analysis before the blocked stage. **Show stage** locates
+an existing analysis so you can move, fix or enable it.
+
 Search **Add operation** for **Deblur**. Wiener and Richardson–Lucy work
 without downloads. NAFNet REDS and Restormer offer motion correction, and
 Restormer also has a separate single-photo focus correction. Try one at a time
@@ -186,6 +200,11 @@ whole photo again. Left and Right navigate photos. When a selector has focus,
 use its arrow keys or Enter to choose an option. Alt+Left and Alt+Right
 navigate photos while editing. **Edit operation…** opens a stage and returns to the
 same detail when you close it.
+
+When you open a filtered contact sheet in preview, the arrows follow the
+readable photos in that view. The review set stays together even if you
+change pins, notes or inclusion. Choose **All photos** in the preview to
+look outside the set. Closing returns to the filtered contact sheet.
 
 On a stage card, **Preview** compares the
 source with the stage result. **Preview in pipeline** includes earlier enabled

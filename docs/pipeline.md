@@ -86,6 +86,38 @@ pipeline differs from its last explicit load or save. Cancel keeps the current
 pipeline. Recovery saves preserve edits across launches. The editor remembers
 the selected preset path separately so those edits still count as unsaved.
 
+### Finding and inserting operations
+
+**Add operation** opens in **All A–Z**. The task list shows counts and becomes
+a selector on narrow windows. Click once or use ↑ and ↓ to inspect a row.
+The details show the default target, availability, effect, inputs, outputs
+and runtime. Analysis-only operations and non-commercial models are marked
+in the list. Ctrl+F focuses search. Typing searches all tasks by name,
+model, effect and related terms. Clearing the search restores the task,
+selection and scroll position. Escape clears a query, then closes the dialog.
+
+Enter and double-click add the selected stage alone. **Keep open** retains
+the current view and recalculates requirements after each addition. Ctrl+Enter
+adds one and keeps the dialog open once. By default the editor appends.
+**Insert before…** and **Insert after…** use the chosen stage as the anchor.
+Repeated inserts preserve the order in which the user chose them.
+
+The editor checks required inputs at the insertion point using the new
+stage's defaults. When each missing input has one unambiguous analysis-only
+producer, the dialog lists those stages in order. **Add with mask** or
+**Add with inputs** adds the listed prerequisites and selected operation
+as one validated edit with a single undo step. **Add only** leaves missing
+inputs unresolved. Optional analyses always require a separate choice.
+Model file presence is a hint. Normal validation still forces unavailable
+stages off and blocks consumers that lack required context.
+
+The blocked count cycles through enabled stages with missing inputs.
+**Show stage** locates an existing producer, even when off or out of order.
+**Find operation…** opens the missing analysis in the browser with insertion
+set before the consumer. Neither action reorders or enables stages silently.
+Use **Jump to stage** to expand a particular card or **Collapse all stages**
+to scan the list.
+
 ### Portrait presets
 
 Choose one starting point in **Preset**. Loading another replaces the stage
@@ -382,6 +414,14 @@ to pan. The panes share magnification and image center across mode changes
 and stage refreshes. **100%** preserves the inspected center and maps an oriented
 input or result pixel to one physical screen pixel. **Fit** recenters the image
 and fits the visible panes.
+
+Opening a preview from a filtered contact sheet captures the visible,
+readable row indices in order. Changing inclusion, pins or notes updates the
+sheet and keeps the review set stable until close. **All photos** explicitly
+includes the other readable photos. Editing an operation and returning
+restores the originating photo, review scope and view. Closing the preview
+preserves the sheet's filter and scroll position within its new range.
+
 The stage parameters are a local draft. The card and preview show blending
 and strength values with a 0–1 range as percentages. An edit of 55% becomes
 `0.55` in the draft and in saved JSON. Opening the editor leaves the original
@@ -413,8 +453,9 @@ foreground stage comparison tints the detected region in its result pane. See
 Both stage actions explicitly run the selected available operation, including
 a manually disabled operation. Earlier stages in **Preview in pipeline** and all
 stages in the whole-pipeline preview honor their enable flags. If an isolated
-stage requires upstream analysis, the dialog directs the user to **Preview in
-pipeline** and identifies the dependency before rendering. If no compatible
+stage requires upstream analysis, its card explains the limitation and
+emphasizes **Preview in pipeline** when those inputs are ready. The dialog
+identifies the dependency before rendering. If no compatible
 output is available, the dialog can locate a disabled or misplaced producer
 or show the matching catalog entry. The preview scope changes only by request.
 Targets identify the latest compatible enabled producer. Without optional face

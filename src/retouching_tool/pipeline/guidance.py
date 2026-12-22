@@ -59,7 +59,7 @@ def target_text(descriptor, stage, sources, *, standalone=False):
         elif source:
             parts.append(f"Protected by {source.label}")
         else:
-            warning = "Feature protection unavailable. Add or enable Protect facial features first."
+            warning = "Optional feature protection is unavailable. To use it, add or enable Protect facial features first."
     return " · ".join(parts) or ("Whole image" if descriptor.changes_pixels else "Analysis"), warning
 
 
@@ -80,6 +80,30 @@ def inputs_for(statuses, registry):
     return available
 
 
+def find_producer(statuses, registry, spec, index, *, exclude_id=None):
+    """Find a fixable instance when a required input is missing at index."""
+    candidates = (Source(pos, other.title, other.stage.id) for pos, other in enumerate(statuses, 1)
+                  if other.stage.id != exclude_id and spec in registry.descriptor(
+                      other.stage.operation, other.stage.operation_version).provides)
+    return min(candidates, key=lambda s: abs(index + 1 - s.position), default=None)
+
+
+def producer_fix(source, statuses, index, target):
+    producer = statuses[source.position - 1]
+    later = source.position > index
+    if producer.issues:
+        return f"Resolve the error on {source.label}, then enable it before {target}."
+    elif producer.state == "blocked":
+        action = "Resolve the inputs for"
+    elif not producer.stage.enabled:
+        action = "Move and enable" if later else "Enable"
+    else:
+        # A ready producer in the prefix may have been invalidated by a later
+        # geometry change or by a different version of the same context.
+        return f"Move {source.label} immediately before {target}."
+    return f"{action} {source.label} before {target}."
+
+
 def guidance(statuses, registry, index, *, stage=None, standalone=False):
     item = statuses[index]
     stage = stage or item.stage
@@ -93,21 +117,10 @@ def guidance(statuses, registry, index, *, stage=None, standalone=False):
                 source = sources[spec]
                 return Guidance(target, warning, name, f"Preview in pipeline uses {source.label}.", source)
             continue
-        candidates = [Source(pos, other.title, other.stage.id) for pos, other in enumerate(statuses, 1)
-                      if pos != index + 1 and spec in registry.descriptor(other.stage.operation,
-                                                                        other.stage.operation_version).provides]
-        if candidates:
-            source = min(candidates, key=lambda s: abs(index + 1 - s.position))
-            producer = statuses[source.position - 1]
-            if producer.issues:
-                action = "Install the required model and enable"
-            elif producer.state == "blocked":
-                action = "Resolve the inputs for"
-            elif source.position > index + 1 or producer.stage.enabled:
-                action = "Move and enable"
-            else:
-                action = "Enable"
-            return Guidance(target, warning, name, f"{action} {source.label} before #{index + 1} {item.title}.", source)
+        source = find_producer(statuses, registry, spec, index, exclude_id=stage.id)
+        if source:
+            fix = producer_fix(source, statuses, index, f"#{index + 1} {item.title}")
+            return Guidance(target, warning, name, fix, source)
         suggestion = next((d.title for d in registry.descriptors() if spec in d.provides), "")
         return Guidance(target, warning, name, f"Add {suggestion or name} before #{index + 1} {item.title}.",
                         suggestion=suggestion)

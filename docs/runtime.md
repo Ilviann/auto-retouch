@@ -209,6 +209,13 @@ checkbox, destination, processing mode, active export format and each format's
 options from `state.json`. The first launch uses the setup defaults. A new
 batch rechecks the destination and asks how to handle existing outputs.
 
+The optional `operation_browser` section stores `favorites` and the 12 most
+recent distinct choices by operation ID, version and model reference. Only
+the requested operation enters history after a successful addition. Unknown
+or retired entries are ignored. Invalid browser preferences produce a startup
+warning and leave the working pipeline available. These lists stay local and
+are independent of pipeline history, exported JSON and job snapshots.
+
 The desktop uses one dark appearance and respects Windows high contrast.
 An older `appearance` value in `state.json` is accepted, ignored and preserved
 when other settings change. The desktop stores thumbnail size and photo choices

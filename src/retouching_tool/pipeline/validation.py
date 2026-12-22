@@ -3,7 +3,7 @@
 from dataclasses import dataclass, replace
 
 from .assets import AssetIssue
-from .definition import PipelineDefinition, StageDefinition
+from .definition import ContextSpec, PipelineDefinition, StageDefinition
 from .guidance import guidance
 
 
@@ -16,6 +16,7 @@ class StageStatus:
     dependency_errors: tuple[str, ...] = ()
     model_page: str | None = None
     license_warning: str = ""
+    missing_inputs: tuple[ContextSpec, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -42,18 +43,18 @@ def validate_pipeline(definition, registry, catalog, checkpoints, backend, pytor
         if device not in desc.backends:
             issues += (AssetIssue("OPERATION_BACKEND_UNSUPPORTED", f"{desc.title} does not support the prepared {desc.inference_runtime} device {device}"),)
         stage = replace(original, enabled=False) if issues else original
-        errors = []
+        missing = ()
         if stage.enabled:
-            for required in desc.active_required_inputs(stage):
-                if available.get(required.key) != required:
-                    errors.append(f"{required.key} v{required.version} is required before #{len(stages) + 1} {desc.title}.")
-            if not errors:
+            missing = tuple(spec for spec in desc.active_required_inputs(stage) if available.get(spec.key) != spec)
+            if not missing:
                 if desc.changes_geometry:
                     available.clear()
                 available.update((spec.key, spec) for spec in desc.provides)
-        state = "unavailable" if issues else "blocked" if errors else "ready" if stage.enabled else "skipped"
-        statuses.append(StageStatus(stage, desc.title, state, issues, tuple(errors),
-                                    catalog.publisher_url(stage.model_ref), catalog.license_warning(stage.model_ref)))
+        errors = tuple(f"{spec.key} v{spec.version} is required before #{len(stages) + 1} {desc.title}."
+                       for spec in missing)
+        state = "unavailable" if issues else "blocked" if missing else "ready" if stage.enabled else "skipped"
+        statuses.append(StageStatus(stage, desc.title, state, issues, errors, catalog.publisher_url(stage.model_ref),
+                                    catalog.license_warning(stage.model_ref), missing))
         stages.append(stage)
     for index, item in enumerate(statuses):
         if item.dependency_errors:

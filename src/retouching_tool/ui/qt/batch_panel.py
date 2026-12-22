@@ -176,6 +176,7 @@ class BatchPanel(QWidget):
         self._picture_id = None
         self._return_photo = None
         self._return_view = None
+        self._filtered_rows = ()
         self._stage_comparison = None
         self._navigating = False
         self.pipeline = pipeline
@@ -223,6 +224,9 @@ class BatchPanel(QWidget):
         self.readiness = _label("batchReadiness")
         self.readiness.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.ready_mark = IconLabel("ready", 21)
+        self._blocked_ids = ()
+        self._next_issue = 0
+        self.jump_issue = _button("", "jumpBlockedStage", self._jump_issue)
         self.choose_preset = _button("Choose a preset…", "choosePreset", pipeline.presets.showPopup)
         self.start = _button("Start processing", "startBatch", self._create)
         primary(self.start, "play")
@@ -232,6 +236,7 @@ class BatchPanel(QWidget):
         footer.setSpacing(10)
         footer.addWidget(self.ready_mark)
         footer.addWidget(self.readiness, 1)
+        footer.addWidget(self.jump_issue)
         footer.addWidget(self.choose_preset)
         footer.addWidget(self.export_toggle)
         footer.addWidget(self.start)
@@ -1049,6 +1054,12 @@ class BatchPanel(QWidget):
         self.pipeline_summary.setText(f"{status.definition.name} · Enabled operations: {enabled} · Skipped: {skipped}{problem}")
         self._update_controls()
 
+    def _jump_issue(self):
+        if self._blocked_ids:
+            self.pipeline.focus_stage(self._blocked_ids[self._next_issue])
+            self._next_issue = (self._next_issue + 1) % len(self._blocked_ids)
+            self._update_controls()
+
     def configuration_changed(self, previous):
         config = self.application.config
         self.refresh_pipeline()
@@ -1090,6 +1101,18 @@ class BatchPanel(QWidget):
         if self._preview_available and self._picture_window is None:
             self._request_picture(self._index, self._current_image().image_id, process=False)
 
+    def _capture_filter(self):
+        # Keep a stable review set while pins, notes and inclusion may change.
+        # Only row indices survive a photo change, never preview buffers.
+        self._filtered_rows = (tuple(row for row in self.images._visible if self._index.images[row].header)
+                               if self.filter.currentData() != "all" else ())
+        self._sheet_scroll = self.images.verticalScrollBar().value()
+
+    def _restore_sheet(self):
+        if self._filtered_rows:
+            self.images.verticalScrollBar().setValue(self._sheet_scroll)
+            self._filtered_rows = ()
+
     def _choose_scope(self, selected, through):
         editor = self.application.pipeline_service
         stage_id = selected.stage.id
@@ -1117,7 +1140,7 @@ class BatchPanel(QWidget):
                 return True
             if self._picture_window:
                 self._picture_window.close()
-            self.pipeline.show_producer(pipeline)
+            self.pipeline.show_producer(pipeline, stage_id)
         return None
 
     def _stage_binding(self, image):
@@ -1128,7 +1151,7 @@ class BatchPanel(QWidget):
             self._index, image.image_id, dialog.stage.id, through_stage=dialog.through_stage)
 
     def preview_stage(self, stage_id, through_stage):
-        if not self._preview_available:
+        if not self._preview_available and self._picture_window is None:
             return
         editor = self.application.pipeline_service
         selected = next((item for item in editor.status.stages if item.stage.id == stage_id), None)
@@ -1137,9 +1160,13 @@ class BatchPanel(QWidget):
         through_stage = self._choose_scope(selected, through_stage)
         if through_stage is None:
             return
-        stage, image = selected.stage, self._current_image()
+        if self._picture_window is None:
+            self._capture_filter()
+            self._stage_row = self.images.currentRow()
+        else:
+            self._stage_row = self._picture_grid_rows[self._picture_row]
+        stage, image = selected.stage, self._index.images[self._stage_row]
         descriptor = editor.registry.descriptor(stage.operation, stage.operation_version)
-        self._stage_row = self.images.currentRow()
 
         def submit(parameters, approvals, mode):
             return self._executor.submit(self._stage_comparison.render, uuid4().hex, parameters,
@@ -1154,7 +1181,8 @@ class BatchPanel(QWidget):
 
         if self._picture_window is not None:
             window = self._picture_window
-            self._return_photo = self._picture_row, window.processed, window.comparison.view_state()
+            self._return_photo = (self._stage_row, window.processed, window.comparison.view_state(),
+                                  window.photos.sample.currentIndex())
             self._picture_window.close()
         # The guide is attached after construction so it always uses the current scope.
         self._stage_preview = dialog = StagePreviewWindow(
@@ -1168,7 +1196,15 @@ class BatchPanel(QWidget):
         WindowSize(dialog, "stage_preview", self.application)
         if self._return_photo:
             dialog.comparison.restore_view(self._return_photo[2])
-        dialog.photos.sample.setCurrentIndex(int(self._stage_row in self.images.pinned))
+        if self._filtered_rows:
+            if self.filter.currentData() == "pinned":
+                dialog.photos.sample.setItemData(1, "sheet")
+            else:
+                dialog.photos.sample.addItem(self.filter.currentText(), "sheet")
+            if not self._return_photo or self._return_photo[3]:
+                dialog.photos.sample.setCurrentIndex(dialog.photos.sample.findData("sheet"))
+        else:
+            dialog.photos.sample.setCurrentIndex(int(self._stage_row in self.images.pinned))
         dialog.photos.sample.currentIndexChanged.connect(self._select_sample)
         dialog.photos.position.menu().aboutToShow.connect(self._fill_sample_menu)
         dialog.navigate.connect(self._navigate_stage)
@@ -1191,7 +1227,8 @@ class BatchPanel(QWidget):
         def marked():
             window.photos.set_choice(self.images.choice(row()))
             if window is self._stage_preview:
-                if row() not in self.images.pinned:
+                if (window.photos.sample.currentIndex() == 1 and window.photos.sample.currentData() != "sheet"
+                        and row() not in self.images.pinned):
                     window.photos.sample.setCurrentIndex(0)
                 self._show_stage_position()
 
@@ -1215,6 +1252,8 @@ class BatchPanel(QWidget):
         window.photos.set_choice(self.images.choice(row()))
 
     def _stage_rows(self):
+        if self._stage_preview.photos.sample.currentData() == "sheet":
+            return self._filtered_rows
         pinned = self._stage_preview.photos.sample.currentIndex() == 1
         return [row for row, img in enumerate(self._index.images)
                 if img.header and (not pinned or row in self.images.pinned)]
@@ -1225,7 +1264,8 @@ class BatchPanel(QWidget):
         if self._stage_row not in rows:
             return
         pos = rows.index(self._stage_row)
-        dialog.photos.sample.model().item(1).setEnabled(bool(self.images.pinned))
+        dialog.photos.sample.model().item(1).setEnabled(bool(self.images.pinned)
+                                                        or dialog.photos.sample.itemData(1) == "sheet")
         dialog.photos.previous.setEnabled(pos > 0)
         dialog.photos.next.setEnabled(pos + 1 < len(rows))
         dialog.photos.position.setText(f"{pos + 1} of {len(rows)}")
@@ -1267,7 +1307,8 @@ class BatchPanel(QWidget):
     def _select_stage_photo(self, row):
         image = self._index.images[row]
         self._stage_row = row
-        self._select_grid_photo(row)
+        if not self._filtered_rows:
+            self._select_grid_photo(row)
         self._stage_binding(image)
         self._show_stage_position()
         self._stage_preview.change_photo(image)
@@ -1284,19 +1325,37 @@ class BatchPanel(QWidget):
         self.pipeline_locked.emit(False)
         self._update_controls()
         if self._return_photo:
-            position, process, state = self._return_photo
+            saved = self._return_photo
             self._return_photo = None
             if not self._closing:
-                QTimer.singleShot(0, self, lambda: self._return_to_picture(position, process, state))
+                QTimer.singleShot(0, self, lambda: self._return_to_picture(*saved))
+        else:
+            self._restore_sheet()
 
-    def _return_to_picture(self, position, process, state):
+    def _return_to_picture(self, row, process, state, scope):
         if self._closing or self._task is not None or not self._index:
             return
-        rows = [row for row, img in enumerate(self._index.images) if img.header]
-        if position < len(rows):
-            self._select_grid_photo(rows[position])
-            self._return_view = process, state
-            self._view_original()
+        if not self._filtered_rows:
+            self._select_grid_photo(row)
+        self._return_view = process, state, scope
+        self._request_picture(self._index, self._index.images[row].image_id, process=False)
+
+    def _set_picture_rows(self, scope, image_id):
+        self._picture_scope = scope
+        self._picture_grid_rows = self._filtered_rows if scope else [
+            row for row, img in enumerate(self._picture_index.images) if img.header is not None]
+        self._viewable = [self._picture_index.images[row].image_id for row in self._picture_grid_rows]
+        self._picture_row = self._viewable.index(image_id)
+
+    def _change_picture_scope(self, scope):
+        row = self._picture_grid_rows[self._picture_row]
+        if scope and row not in self._filtered_rows:
+            self._navigating = True
+            image = self._picture_index.images[self._filtered_rows[0]]
+            self._request_picture(self._picture_index, image.image_id, process=self._picture_window.processed)
+        else:
+            self._set_picture_rows(scope, self._picture_id)
+            self._update_controls()
 
     def _navigate_picture(self, offset):
         target = self._picture_row + offset
@@ -1307,7 +1366,6 @@ class BatchPanel(QWidget):
 
     def _edit_preview_stage(self, stage_id):
         if self._task is None and self._picture_index is self._index:
-            self._select_grid_photo(self._picture_grid_rows[self._picture_row])
             self.preview_stage(stage_id, True)
 
     def _request_picture(self, index, image_id, *, process, resize_approvals=()):
@@ -1343,6 +1401,8 @@ class BatchPanel(QWidget):
         if action == "preview" or self._navigating:
             return self._picture_window is not None
         index, image_id, _ = self._preview_target
+        if self._return_view:
+            return self._index is index
         image = self._current_image()
         return self._index is index and image is not None and image.image_id == image_id
 
@@ -1352,19 +1412,30 @@ class BatchPanel(QWidget):
         index, image_id, _ = self._preview_target
         if self._picture_window is None:
             self._picture_index = index
-            self._picture_grid_rows = [row for row, img in enumerate(index.images) if img.header is not None]
-            self._viewable = [index.images[row].image_id for row in self._picture_grid_rows]
+            if not self._return_view:
+                self._capture_filter()
+            self._set_picture_rows(self._return_view[2] if self._return_view else int(bool(self._filtered_rows)),
+                                   image_id)
+        elif self._picture_scope != self._picture_window.photos.sample.currentIndex():
+            self._set_picture_rows(self._picture_window.photos.sample.currentIndex(), image_id)
         self._picture_id = image_id
         self._picture_row = self._viewable.index(image_id)
         if self._picture_window is not None:
             self._picture_window.display(preview)
             self._picture_window.feedback.clear()
-            if self._navigating and index is self._index:
+            if self._navigating and index is self._index and not self._filtered_rows:
                 self._select_grid_photo(self._picture_grid_rows[self._picture_row])
             self._picture_window.photos.set_choice(self.images.choice(self._picture_grid_rows[self._picture_row]))
             return
         self._picture_window = window = PictureWindow(self.window(), preview)
         WindowSize(window, "photo_preview", self.application)
+        if self._filtered_rows:
+            sample = window.photos.sample
+            sample.setItemText(1, self.filter.currentText())
+            sample.setToolTip("Review the photos shown when you opened the preview, or all readable photos.")
+            sample.setCurrentIndex(self._picture_scope)
+            sample.currentIndexChanged.connect(self._change_picture_scope)
+            sample.show()
         window.run_pipeline.clicked.connect(lambda: self._request_picture(self._picture_index, self._picture_id, process=True))
         window.previous.clicked.connect(lambda: self._navigate_picture(-1))
         window.next.clicked.connect(lambda: self._navigate_picture(1))
@@ -1377,13 +1448,15 @@ class BatchPanel(QWidget):
         window.finished.connect(window.deleteLater)
         window.open()
         if self._return_view:
-            process, state = self._return_view
+            process, state, _ = self._return_view
             self._return_view = None
             window.comparison.restore_view(state)
             if process and self.application.pipeline_service.status.executable:
                 self._request_picture(index, image_id, process=True)
 
     def _finish_picture(self):
+        if not self._return_photo:
+            self._restore_sheet()
         self._picture_window = None
         self._picture_index = self._picture_id = None
         self._viewable = self._picture_grid_rows = ()
@@ -1675,6 +1748,14 @@ class BatchPanel(QWidget):
                     self._show_status(result)
         finally:
             if picture and not retrying:
+                if self._picture_window and self._navigating:
+                    # A failed load or declined resize leaves the previous photo and scope intact.
+                    sample = self._picture_window.photos.sample
+                    with QSignalBlocker(sample):
+                        sample.setCurrentIndex(self._picture_scope)
+                if self._return_view and self._picture_window is None:
+                    self._return_view = None
+                    self._restore_sheet()
                 self._navigating = False
             if action in ("create", "preview") and not retrying:
                 self.pipeline_locked.emit(False)
@@ -1754,7 +1835,16 @@ class BatchPanel(QWidget):
         self.blocker.setText(self._path_warning)
         self.blocker.setVisible(bool(self._path_warning) and not self.export_toggle.isChecked())
         self.scan.setEnabled(idle and bool(self._sources))
-        executable = self.application.pipeline_service.status.executable
+        status = self.application.pipeline_service.status
+        executable = status.executable
+        blocked = tuple(item.stage.id for item in status.stages if item.state == "blocked")
+        if self._blocked_ids != blocked:
+            self._blocked_ids, self._next_issue = blocked, 0
+        self.jump_issue.setVisible(bool(blocked))
+        self.jump_issue.setEnabled(idle)
+        if blocked:
+            action = "Show stage" if len(blocked) == 1 else "Next issue" if self._next_issue else "Go to first"
+            self.jump_issue.setText(f"{len(blocked)} blocked · {action}")
         self.start.setEnabled(idle and self._plan is not None and executable)
         export_only = not any(stage.stage.enabled for stage in self.application.pipeline_service.status.stages)
         self.choose_preset.setVisible(export_only)

@@ -19,9 +19,10 @@ from ..operations.facial_features import MODEL as FACIAL_FEATURES_MODEL
 from ..operations.exposed_skin import MODEL as EXPOSED_SKIN_MODEL
 from ..pipeline.assets import ModelCatalog
 from ..pipeline.definition import PipelineDefinition, parse_pipeline
-from ..pipeline.guidance import guidance, inputs_for
+from ..pipeline.guidance import guidance
 from ..pipeline.registry import application_registry
 from ..pipeline.validation import validate_pipeline
+from .operation_browser import BrowserPreferences, ChoiceStatus, insertion_plan, operation_entries
 from .state import WorkspaceState
 
 
@@ -57,6 +58,7 @@ class PipelineService:
         self._undo = deque(maxlen=50)
         self._redo = deque(maxlen=50)
         self._forced_off = set()
+        self.browser = BrowserPreferences()
 
     @property
     def can_undo(self):
@@ -76,9 +78,9 @@ class PipelineService:
         self._redo.clear()
         self._forced_off = {item.stage.id for item in self.status.stages if item.issues}
 
-    def _apply_edit(self, definition):
+    def _apply_edit(self, definition, **state_fields):
         previous = self.status.definition
-        checked = self._commit(definition, edit=True, write_unchanged=False)
+        checked = self._commit(definition, edit=True, write_unchanged=False, **state_fields)
         if previous != checked.definition:
             self._undo.append(previous)
             self._redo.clear()
@@ -127,23 +129,66 @@ class PipelineService:
         position = next(i for i, item in enumerate(statuses) if item.stage.id == stage_id)
         return guidance(statuses, self.registry, position, standalone=standalone, stage=stage)
 
-    def choice_readiness(self, descriptor, model_ref):
+    def restore_browser(self, data):
+        try:
+            self.browser = BrowserPreferences.parse(data.get("operation_browser", {}),
+                                                    operation_entries(self.registry.descriptors()))
+        except ValueError as exc:
+            message = f"Could not restore favorite and recent operations. {exc}"
+            self.diagnostics.emit("OPERATION_BROWSER_INVALID", message, component="pipeline", level="WARNING",
+                                  exc_info=True, state_path=self.autosave)
+            return message
+        return ""
+
+    def toggle_favorite(self, key):
+        def action():
+            if not any(item.key == key for item in operation_entries(self.registry.descriptors())):
+                raise RetouchingError("OPERATION_UNKNOWN", "This operation is no longer available. Reopen Add operation.")
+            updated = self.browser.toggle(key)
+            if self.state is not None:
+                try:
+                    self.state.update(operation_browser=updated.to_json())
+                except OSError as exc:
+                    raise RetouchingError("STATE_WRITE_FAILED", f"Cannot save favorites to {self.autosave}: {exc}") from exc
+            self.browser = updated
+        self._command(action, operation=key[0], operation_version=key[1], model_ref=key[2])
+
+    def insertion_index(self, *, before=None, after=None):
+        stages = self.status.stages
+        if before is None and after is None:
+            return len(stages)
+        if before is not None and after is not None:
+            raise RetouchingError("STAGE_ORDER_INVALID", "Choose either before or after a stage.")
+        anchor = before if before is not None else after
+        for index, item in enumerate(stages):
+            if item.stage.id == anchor:
+                return index if before is not None else index + 1
+        raise RetouchingError("STAGE_UNKNOWN", "The insertion point has changed. Reopen Add operation.")
+
+    def browser_status(self, *, before=None, after=None):
+        entries = operation_entries(self.registry.descriptors())
+        index = self.insertion_index(before=before, after=after)
+        return {entry.key: ChoiceStatus(insertion_plan(entry, entries, self.status.stages, self.registry, index),
+                                        self._choice_issue(entry.descriptor, entry.model_ref), entry.model_ref)
+                for entry in entries}
+
+    def _choice_issue(self, descriptor, model_ref):
         """Fast catalog hints. Adding an operation always goes through pipeline validation."""
         device = descriptor.execution_backend(self.backend, self.pytorch_backend)
         if device not in descriptor.backends:
             return "Prepared device unavailable"
         if model_ref:
             model = self.catalog.manifest(model_ref)
+            if model and device not in model.backends:
+                return "Prepared device unavailable"
             if not model or any(not (self.checkpoints / file.relative_path).is_file() for file in model.files):
                 return "Missing files · open AI models"
             if any(item.issues and item.stage.model_ref == model_ref for item in self.status.stages):
                 return "Check files in AI models"
-        available = inputs_for(self.status.stages, self.registry)
-        missing = [spec for spec in descriptor.requires if spec not in available]
-        if missing:
-            return "Needs " + ", ".join(next((d.title for d in self.registry.descriptors()
-                                             if spec in d.provides), spec.key) for spec in missing)
-        return "Files present · checked when added" if model_ref else "Ready"
+        return ""
+
+    def choice_readiness(self, descriptor, model_ref, *, before=None, after=None):
+        return self.browser_status(before=before, after=after)[descriptor.operation, descriptor.version, model_ref].readiness
 
     def _commit(self, definition, *, persist=True, write_unchanged=True, edit=False, **state_fields):
         checked = validate_pipeline(definition, self.registry, self.catalog, self.checkpoints, self.backend,
@@ -237,7 +282,9 @@ class PipelineService:
 
     def restore(self, data=None):
         """Restore working edits independently of the portable preset they came from."""
-        data = self.state.read() if data is None else data
+        if data is None:
+            data = self.state.read()
+            self.restore_browser(data)
         status = self.load_data(data["pipeline"], persist=False)
         try:
             saved = data.get("preset")
@@ -334,15 +381,34 @@ class PipelineService:
     def set_parameter(self, stage_id, name, value):
         return self._edit(stage_id, lambda stage: {**stage, "parameters": {**stage["parameters"], name: value}})
 
-    def add_operation(self, operation, version, *, model_ref=None):
-        return self.add({
-            "id": uuid4().hex,
-            "operation": operation,
-            "operation_version": version,
-            "enabled": True,
-            "parameters": {},
-            **({"model_ref": model_ref} if model_ref is not None else {}),
-        })
+    def add_operation(self, operation, version, *, model_ref=None, before=None, after=None, prerequisites=()):
+        """Insert exactly the approved choices as one validated, undoable edit."""
+        key = operation, version, model_ref
+        prerequisites = tuple(prerequisites)
+
+        def action():
+            index = self.insertion_index(before=before, after=after)
+            if isinstance(operation, str) and type(version) is int and self.registry.is_retired(operation, version):
+                raise RetouchingError("OPERATION_UNKNOWN", "This operation has been retired. Choose another operation.")
+            if prerequisites:
+                entries = operation_entries(self.registry.descriptors())
+                entry = next((item for item in entries if item.key == key), None)
+                plan = insertion_plan(entry, entries, self.status.stages, self.registry, index) if entry else None
+                if plan is None or tuple(item.key for item in plan.prerequisites) != prerequisites:
+                    raise RetouchingError("STAGE_INPUTS_CHANGED", "Required inputs changed. Review the operations again.")
+            data = self.status.definition.to_json()
+            data["stages"][index:index] = [
+                {"id": uuid4().hex, "operation": name, "operation_version": number, "enabled": True,
+                 "parameters": {}, **({"model_ref": model} if model is not None else {})}
+                for name, number, model in (*prerequisites, key)
+            ]
+            definition = parse_pipeline(data, self.registry)
+            updated = self.browser.with_recent(key)
+            status = self._apply_edit(definition, operation_browser=updated.to_json())
+            self.browser = updated
+            return status
+        return self._command(action, operation=operation, operation_version=version, model_ref=model_ref,
+                             stage_instance_id=before or after)
 
     def add(self, stage_data):
         def action():

@@ -212,6 +212,12 @@ class DesktopBatchTests(unittest.TestCase):
                        card.parameters["stops"], card.parameters["blend"].entry, card.parameters["blend"].reset,
                        card.settings, card.expand, card.preview):
             assert_dark(widget)
+        window.pipeline_page._choose_operation(query="glare")
+        picker = self.qt.activeModalWidget()
+        self.qt.processEvents()
+        for widget in (picker.search, picker.rows[picker.selected.key], picker.detail_panel, picker.single):
+            assert_dark(widget)
+        picker.reject()
         self.close_window(window)
         window, panel = self.open_window()
         self.assertEqual(panel.application.state.read()["appearance"], "Light")
@@ -237,6 +243,14 @@ class DesktopBatchTests(unittest.TestCase):
             self.assertTrue(self.qt.property("contrastMode"))
             self.assertEqual(self.qt.style().name(), self.qt.property("platformStyle"))
             self.assertFalse(window.styleSheet())
+            window.pipeline_page._choose_operation(query="glare")
+            picker = self.qt.activeModalWidget()
+            self.qt.processEvents()
+            self.assertFalse(picker.styleSheet())
+            self.assertTrue(picker.rows[picker.selected.key].isChecked())
+            self.assertIn("Add with mask", picker.add.text())
+            self.assertTrue(picker.single.isVisible())
+            picker.reject()
         theme.apply()
         self.assertFalse(self.qt.property("contrastMode"))
         self.assertTrue(window.styleSheet())
@@ -492,6 +506,165 @@ class DesktopBatchTests(unittest.TestCase):
         self.assertTrue(photo.windowTitle().endswith(name))
         self.assertEqual(photo.position.text(), position)
         self.assertEqual(grid.currentItem().checkState(), Qt.CheckState.Unchecked)
+
+    def test_filtered_preview_scope_stage_return_and_inclusion_are_independent(self):
+        for i in range(32):
+            Image.new("RGB", (40, 30), (80, 90, 100)).save(self.source / f"photo-{i:02}.jpg")
+        window, panel = self.open_window((self.source,), pipeline=ROOT / "examples/pipelines/reference.json")
+        window.resize(980, 660)
+        self.wait_for_scan(panel, 33)
+        grid = panel.images
+        for row in range(0, 33, 2):
+            grid.toggle_pin(row)
+        panel.filter.setCurrentIndex(panel.filter.findData("pinned"))
+        grid.setCurrentRow(22)
+        grid.scrollToItem(grid.currentItem())
+        self.qt.processEvents()
+        scroll = grid.verticalScrollBar().value()
+        self.assertGreater(scroll, 0)
+        self.double_click_thumbnail(panel)
+        self.until(lambda: panel._picture_window, "no filtered preview")
+        photo = panel._picture_window
+        self.assertTrue(photo.photos.sample.isVisible())
+        self.assertEqual(photo.photos.sample.currentText(), "Pinned")
+        self.assertEqual(photo.position.text(), "12 of 17")
+        photo.next.click()
+        self.until(lambda: panel._task is None, "next filtered photo failed")
+        self.assertEqual(panel._picture_id, panel._index.images[24].image_id)
+        photo.photos.included.click()
+        self.assertFalse(grid.choice(24).included)
+        self.assertTrue(grid.choice(22).included)
+        photo.photos.pin.click()
+        self.assertFalse(grid.choice(24).pinned)
+        self.assertEqual(photo.position.text(), "13 of 17")
+        photo.operations.menu().actions()[1].trigger()
+        dialog = panel._stage_preview
+        self.until(lambda: dialog._future is None, "stage preview failed")
+        self.assertEqual(dialog.photo_id, panel._index.images[24].image_id)
+        self.assertEqual(dialog.photos.sample.currentText(), "Pinned")
+        dialog.next.click()
+        self.until(lambda: dialog._future is None, "stage navigation failed")
+        self.assertEqual(dialog.photo_id, panel._index.images[26].image_id)
+        dialog.close()
+        self.until(lambda: panel._picture_window, "did not return to filtered photo")
+        photo = panel._picture_window
+        self.assertEqual(panel._picture_id, panel._index.images[24].image_id)
+        self.assertEqual(photo.position.text(), "13 of 17")
+        photo.photos.sample.setCurrentIndex(0)
+        self.assertEqual(photo.position.text(), "25 of 33")
+        photo.next.click()
+        self.until(lambda: panel._task is None, "all photos failed")
+        self.assertEqual(panel._picture_id, panel._index.images[25].image_id)
+        self.assertEqual(panel.filter.currentData(), "pinned")
+        photo.operations.menu().actions()[1].trigger()
+        dialog = panel._stage_preview
+        self.until(lambda: dialog._future is None, "hidden photo stage preview failed")
+        self.assertEqual(dialog.photo_id, panel._index.images[25].image_id)
+        self.assertEqual(dialog.photos.sample.currentText(), "All photos")
+        dialog.close()
+        self.until(lambda: panel._picture_window, "did not return to hidden photo")
+        photo = panel._picture_window
+        self.assertEqual(photo.position.text(), "26 of 33")
+        photo.photos.sample.setCurrentIndex(1)
+        self.until(lambda: panel._task is None, "did not return to first pinned photo")
+        self.assertEqual(photo.position.text(), "1 of 17")
+        photo.close()
+        self.qt.processEvents()
+        self.assertEqual(panel.filter.currentData(), "pinned")
+        self.assertEqual(grid.verticalScrollBar().value(), scroll)
+        self.assertEqual(grid.currentRow(), 22)
+        self.assertEqual(len(grid._visible), 16)
+        self.assertEqual(len(panel._selected_ids()), 32)
+
+    def test_filtered_preview_empty_contact_sheet_and_failed_scope_change(self):
+        from retouching_tool.errors import RetouchingError
+        other = self.source / "b.jpg"
+        Image.new("RGB", (40, 30), (82, 102, 110)).save(other)
+        window, panel = self.open_window((self.source,), pipeline=ROOT / "examples/pipelines/reference.json")
+        self.wait_for_scan(panel, 2)
+        panel.images.toggle_check(0)
+        panel.filter.setCurrentIndex(panel.filter.findData("excluded"))
+        self.double_click_thumbnail(panel)
+        self.until(lambda: panel._picture_window, "no excluded photo")
+        photo = panel._picture_window
+        self.assertEqual(photo.photos.sample.currentText(), "Excluded")
+        self.assertFalse(photo.next.isEnabled())
+        photo.photos.included.click()
+        self.assertFalse(panel.images._visible)
+        photo.photos.sample.setCurrentIndex(0)
+        photo.next.click()
+        self.until(lambda: panel._task is None, "next photo failed")
+        self.assertEqual(photo.position.text(), "2 of 2")
+        with patch.object(panel.application.preview_service, "picture",
+                          side_effect=RetouchingError("TEST_FAILURE", "Could not load photo")):
+            photo.photos.sample.setCurrentIndex(1)
+            self.until(lambda: panel._task is None, "failed scope change did not finish")
+        self.assertIn("TEST_FAILURE", photo.feedback.text())
+        self.assertEqual(photo.photos.sample.currentText(), "All photos")
+        self.assertEqual(photo.position.text(), "2 of 2")
+        photo.photos.sample.setCurrentIndex(1)
+        self.until(lambda: panel._task is None, "could not retry scope")
+        self.assertEqual(photo.position.text(), "1 of 1")
+        photo.operations.menu().actions()[1].trigger()
+        dialog = panel._stage_preview
+        self.until(lambda: dialog._future is None, "no stage preview on empty sheet")
+        self.assertEqual(dialog.photos.sample.currentText(), "Excluded")
+        self.assertFalse(dialog.next.isEnabled())
+        dialog.close()
+        self.until(lambda: panel._picture_window, "empty sheet lost preview")
+        panel._picture_window.close()
+        self.assertEqual(panel.filter.currentData(), "excluded")
+        self.assertFalse(panel.images._visible)
+        self.assertFalse(panel._preview_available)
+
+    def test_blocker_navigation_and_fix_inserts_before_from_preview(self):
+        from retouching_tool.operations.skin_shine import DESCRIPTOR as SHINE
+        from retouching_tool.operations.exposed_skin import DESCRIPTOR as SKIN
+        from retouching_tool.ui.qt.operation_picker import OperationPicker
+        window, panel = self.open_window((self.source,))
+        self.wait_for_scan(panel, 1)
+        window.resize(790, 590)
+        page = window.pipeline_page
+        editor = panel.application.pipeline_service
+        first = editor.add_operation(SHINE.operation, SHINE.version).definition.stages[0]
+        second = editor.add_operation(SHINE.operation, SHINE.version).definition.stages[-1]
+        page._refresh_cards()
+        panel.refresh_pipeline()
+        self.assertTrue(panel.jump_issue.isVisible())
+        self.assertIn("2 blocked", panel.jump_issue.text())
+        panel.jump_issue.click()
+        self.qt.processEvents()
+        self.assertTrue(page.stage_cards[first.id].expand.isChecked())
+        self.assertIn("Next issue", panel.jump_issue.text())
+        panel.jump_issue.click()
+        self.qt.processEvents()
+        self.assertTrue(page.stage_cards[second.id].expand.isChecked())
+        self.assertTrue(page.stage_cards[second.id].expand.visibleRegion())
+        self.assertTrue(panel.start.visibleRegion())
+        self.assertEqual(page.scroll.horizontalScrollBar().maximum(), 0)
+        execute = QMessageBox.exec
+        def find(dialog):
+            button = next(b for b in dialog.buttons() if b.text() == "Find operation…")
+            QTimer.singleShot(0, button.click)
+            return execute(dialog)
+        with patch.object(QMessageBox, "exec", find):
+            page.stage_cards[first.id].preview_pipeline.click()
+        picker = self.qt.activeModalWidget()
+        self.assertIsInstance(picker, OperationPicker)
+        self.assertEqual(picker.selected.descriptor, SKIN)
+        self.assertEqual(picker.before, first.id)
+        picker.add.click()
+        self.qt.processEvents()
+        self.assertEqual([s.stage.operation for s in editor.status.stages],
+                         [SKIN.operation, SHINE.operation, SHINE.operation])
+        self.assertEqual(editor.status.stages[0].state, "unavailable")
+        page.stage_cards[first.id].toggle.click()
+        self.qt.processEvents()
+        self.assertIn("1 blocked", panel.jump_issue.text())
+        page.stage_cards[second.id].toggle.click()
+        self.qt.processEvents()
+        self.assertFalse(panel.jump_issue.isVisible())
+        self.assertTrue(editor.status.executable)
 
     def test_choices_pins_notes_and_filters_match_files_on_restart(self):
         from retouching_tool.ui.qt.photo_review import PhotoReview

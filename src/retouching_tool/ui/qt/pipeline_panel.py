@@ -5,8 +5,8 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton,
-    QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+    QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ...errors import RetouchingError
@@ -65,6 +65,17 @@ class PipelinePanel(QFrame):
         files = QHBoxLayout()
         files.setSpacing(3)
         files.addWidget(title("Pipeline"), 1)
+        self.jump = QToolButton(icon=icon("jump"), objectName="jumpStage", autoRaise=True,
+                                toolTip="Jump to stage", accessibleName="Jump to stage")
+        self.jump.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self.jump)
+        menu.setStyleSheet("QMenu { menu-scrollable: 1; }")
+        menu.aboutToShow.connect(self._fill_jump_menu)
+        self.jump.setMenu(menu)
+        files.addWidget(self.jump)
+        self.collapse_all = icon_button("collapseAll", "Collapse all stages", "collapseAll", self._collapse_all)
+        files.addWidget(self.collapse_all)
+        files.addSpacing(6)
         for glyph, label, name, action in (
                 ("new", "New pipeline", "newPipeline", self._new_pipeline),
                 ("folder", "Open JSON…", "openPipeline", self._open),
@@ -195,14 +206,49 @@ class PipelinePanel(QFrame):
         if (card is None or (event.operation and card.descriptor.operation != event.operation)
                 or (event.operation_version is not None and card.descriptor.version != event.operation_version)):
             return False
-        card.expand.setChecked(True)
-        self.scroll.ensureWidgetVisible(card)
-        card.toggle.setFocus()
+        self.focus_stage(event.stage_id)
         return True
+
+    def _collapse_all(self):
+        for card in self.stage_cards.values():
+            card.expand.setChecked(False)
+
+    def _fill_jump_menu(self):
+        menu = self.jump.menu()
+        menu.clear()
+        for i, status in enumerate(self.service.status.stages, 1):
+            state = {"ready": "", "skipped": " · Off", "unavailable": " · Unavailable", "blocked": " · Blocked"}
+            action = menu.addAction(f"{i:02}  {status.title.replace('&', '&&')}{state[status.state]}")
+            action.triggered.connect(lambda _, key=status.stage.id: self.focus_stage(key))
+
+    def focus_stage(self, stage_id):
+        card = self.stage_cards.get(stage_id)
+        if card is not None:
+            card.expand.setChecked(True)
+            self._reveal_card(card)
+            card.expand.setFocus()
+
+    def _reveal_card(self, card):
+        # insertWidget otherwise queues the first show after this refresh.
+        card.show()
+        self.scroll.ensureWidgetVisible(card)
+
+        def after_layout():
+            # Insertions and expansion can change both the card position and
+            # the scroll range. Keep the header in view even for tall forms.
+            if card.isVisible():
+                bar = self.scroll.verticalScrollBar()
+                top = card.y() - bar.value()
+                if top < 0 or top + card.height() > self.scroll.viewport().height():
+                    bar.setValue(card.y())
+
+        QTimer.singleShot(0, card, after_layout)
 
     def _refresh_cards(self):
         pipeline = self.service.status
         stages = pipeline.stages
+        self.jump.setEnabled(bool(stages))
+        self.collapse_all.setEnabled(bool(stages))
         self.undo.setEnabled(self.service.can_undo)
         self.redo.setEnabled(self.service.can_redo)
         modified = self.service.modified_stages()
@@ -231,6 +277,8 @@ class PipelinePanel(QFrame):
                     on_reset=lambda key: self._command(self.service.reset_parameters, key),
                     on_models=self.models_requested.emit,
                     on_preview=self.preview_requested.emit,
+                    on_insert=self._insert,
+                    on_fix=self._fix,
                 )
                 self.stage_cards[stage.id] = card
                 if card.levels is not None:
@@ -245,8 +293,7 @@ class PipelinePanel(QFrame):
             card.show_summary(status, index + 1, stage.id in modified, self.service.guidance(stage.id))
             card.set_preview_available(self.preview_available)
         if self.reveal_stage in self.stage_cards:
-            self.cards.activate()
-            self.scroll.ensureWidgetVisible(self.stage_cards[self.reveal_stage])
+            self._reveal_card(self.stage_cards[self.reveal_stage])
         self.reveal_stage = None
 
     def _discard_card(self, stage_id):
@@ -291,21 +338,28 @@ class PipelinePanel(QFrame):
             detail = "Dependencies checked." if item.stage.enabled else "Stage is off."
             self._show_message(f"{item.title} · {detail}")
 
-    def _choose_operation(self, checked=False, *, query=""):
+    def _choose_operation(self, checked=False, *, query="", before=None, after=None):
         picker = OperationPicker(self.service.registry.descriptors(), self,
-                                 readiness=self.service.choice_readiness,
+                                 editor=self.service, before=before, after=after,
                                  license_warning=self.service.catalog.license_warning, query=query)
-        picker.chosen.connect(self._add_stage)
+        picker.added.connect(self._added)
+        picker.locate.connect(self.focus_stage)
         picker.open()
 
-    def show_producer(self, guide):
+    def _insert(self, stage_id, before):
+        if before:
+            self._choose_operation(before=stage_id)
+        else:
+            self._choose_operation(after=stage_id)
+
+    def _fix(self, stage_id):
+        self.show_producer(self.service.guidance(stage_id), stage_id)
+
+    def show_producer(self, guide, stage_id):
         if guide.producer:
-            card = self.stage_cards[guide.producer.stage_id]
-            card.expand.setChecked(True)
-            self.scroll.ensureWidgetVisible(card)
-            card.expand.setFocus()
+            self.focus_stage(guide.producer.stage_id)
         elif guide.suggestion:
-            self._choose_operation(query=guide.suggestion)
+            self._choose_operation(query=guide.suggestion, before=stage_id)
 
     def _duplicate(self, stage_id):
         previous = set(self.stage_cards)
@@ -313,10 +367,11 @@ class PipelinePanel(QFrame):
         if status:
             self.reveal_stage = next(item.stage.id for item in status.stages if item.stage.id not in previous)
 
-    def _add_stage(self, operation, version, model_ref):
-        status = self._command(self.service.add_operation, operation, version, model_ref=model_ref)
-        if status is not None:
-            self.reveal_stage = status.stages[-1].stage.id
+    def _added(self, stage_id):
+        self.reveal_stage = stage_id
+        self._show_message("")
+        self._refresh_cards()
+        self.changed.emit()
 
     def _remove_stage(self, stage_id):
         card = self.stage_cards[stage_id]

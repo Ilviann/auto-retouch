@@ -34,7 +34,8 @@ STYLE = """
     }
     QFrame#appBar, QFrame#folders, QFrame#previewTools { border-bottom: 1px solid #393b3e; }
     QFrame#batchFooter, QFrame#previewFooter { border-top: 1px solid #404247; }
-    QFrame#pipeline, QFrame#inspector { background: #222326; }
+    QFrame#pipeline, QFrame#inspector, QFrame#operationDetails { background: #222326; }
+    QFrame#operationDetails { border-top: 1px solid #424448; }
     QFrame#inspector { border-left: 1px solid #3c3e42; }
     QFrame#pipelineHead { border-bottom: 1px solid #424448; }
     QSplitter::handle { background: #323438; }
@@ -65,7 +66,8 @@ STYLE = """
     QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 5px; }
     QScrollArea { background: transparent; border: none; }
     QScrollArea > QWidget > QWidget { background: palette(window); }
-    QScrollArea#pipelineScroll > QWidget > QWidget, QScrollArea#stageSettingsScroll > QWidget > QWidget {
+    QScrollArea#pipelineScroll > QWidget > QWidget, QScrollArea#stageSettingsScroll > QWidget > QWidget,
+    QScrollArea#taskScroll > QWidget > QWidget, QScrollArea#operationInfo > QWidget > QWidget {
         background: #222326;
     }
     QAbstractItemView, QPlainTextEdit, QMenu {
@@ -77,6 +79,9 @@ STYLE = """
     QTableWidget::item { padding: 1px 5px; }
     OperationChoice { background: #26282b; border: 1px solid #474a4e; border-radius: 6px; padding: 0; }
     OperationChoice:hover, OperationChoice:focus { background: #2c333d; border-color: palette(highlight); }
+    QPushButton[operationRow="true"]:checked { background: #2c333d; border-color: palette(highlight);
+        border-left-width: 3px; }
+    QPushButton[taskButton="true"]:checked { background: #28394e; border-color: #557fb2; }
     OperationChoice:pressed { background: #28394e; }
     QHeaderView::section { border: none; border-right: 1px solid #474a50; padding: 5px 7px;
                            background: #2b2d31; color: #d3d7de; font-weight: 600; }
@@ -120,7 +125,8 @@ STYLE = """
         background: #3b3e43; border-color: #656970;
     }
     QLineEdit:hover, QComboBox:hover, QAbstractSpinBox:hover { border-color: #797e86; }
-    QPushButton:checked, QToolButton:checked, QPushButton[flat="true"]:checked, QToolButton[autoRaise="true"]:checked {
+    QPushButton:checked, QToolButton:checked, QPushButton[flat="true"]:checked, QToolButton[autoRaise="true"]:checked,
+    QPushButton[preferredPreview="true"]:enabled {
         color: #9ac6ff; background: #28394e; border-color: #557fb2;
     }
     QPushButton:pressed, QToolButton:pressed { background: #22252a; }

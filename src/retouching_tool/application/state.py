@@ -22,7 +22,7 @@ class WorkspaceState:
         data = read_json(self.path, limit=STATE_LIMIT)
         if (not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != 1
                 or data.keys() - {"schema_version", "pipeline", "preset", "sources", "windows", "batch",
-                                  "curation", "appearance", "thumbnail_size"}):
+                                  "curation", "appearance", "thumbnail_size", "operation_browser"}):
             raise RetouchingError("STATE_INVALID", f"Unsupported desktop state in {self.path}. Check its format.")
         return data
 

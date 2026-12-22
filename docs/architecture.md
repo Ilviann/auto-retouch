@@ -189,6 +189,14 @@ services compute these states; the Qt adapter renders the toggle/error card and
 invokes recheck or explicit model-page navigation. Keep filesystem/model checks
 outside widget logic so another GUI observes the same eligibility rules.
 
+`application/operation_browser.py` combines active descriptors and model
+choices with task labels, effect summaries and search terms. An unclassified
+operation appears under **Other**. The editor checks the enabled prefix at the
+requested insertion point and computes suggested analyses from typed inputs.
+It rechecks the approved sequence before committing the group. Display metadata
+and favorites stay outside operation identities and checkpoint contracts.
+Qt owns selection, focus, layout and navigation.
+
 Return immutable state snapshots and structured events for discovered images,
 pipeline revisions, preview readiness, job progress, warnings, and failures.
 Carry stable IDs and request/revision IDs so a stale asynchronous result cannot

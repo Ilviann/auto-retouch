@@ -52,6 +52,9 @@ class ApplicationService:
                                  preset_folder=self.config.pipelines,
                                  autosave=self.state.path, scaling=self.config.scaling, pytorch_backend=pytorch_backend)
         self.pipeline_service = editor
+        browser_notice = editor.restore_browser(data)
+        if browser_notice:
+            notices.append(browser_notice)
         self.model_library = ModelLibrary(editor)
         self.preview_service = PreviewService(self.root, editor, self.diagnostics)
         self.job_service = JobService(self.root, self.batch_service, editor, self.diagnostics)
