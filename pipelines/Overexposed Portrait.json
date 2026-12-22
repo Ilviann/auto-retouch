@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "name": "Overexposed Portrait",
+  "stages": [
+    {
+      "id": "bright-faces",
+      "operation": "analysis.face_detection",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "threshold": 0.8,
+        "expand_pixels": 32
+      },
+      "model_ref": "opencv-yunet-2023mar"
+    },
+    {
+      "id": "bright-people",
+      "operation": "analysis.person_foreground",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {},
+      "model_ref": "opencv-pphumanseg-2023mar"
+    },
+    {
+      "id": "bright-skin",
+      "operation": "analysis.exposed_skin",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {},
+      "model_ref": "selfie-multiclass-256x256-onnx"
+    },
+    {
+      "id": "bright-exposure",
+      "operation": "core.portrait_exposure",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "strength": 0.75,
+        "max_brighten": 0,
+        "max_darken": 1.5,
+        "shadow_recovery": 0.75,
+        "highlight_compression": 0.85,
+        "background_protection": 1,
+        "preserve_detail": true,
+        "protect_clipping": true
+      }
+    }
+  ]
+}

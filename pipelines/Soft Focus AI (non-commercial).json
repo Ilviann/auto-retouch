@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "name": "Soft Focus AI (non-commercial)",
+  "stages": [
+    {
+      "id": "focus-restormer",
+      "operation": "retouch.deblur_restormer_defocus",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "blend": 0.15
+      },
+      "model_ref": "restormer-defocus"
+    },
+    {
+      "id": "focus-detail",
+      "operation": "core.high_pass",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "radius": 1.25,
+        "blend_mode": "overlay",
+        "blend": 0.2
+      }
+    }
+  ]
+}

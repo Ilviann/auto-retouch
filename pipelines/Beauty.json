@@ -57,7 +57,8 @@
       "parameters": {
         "strength": 0.3,
         "use_exposed_skin": true,
-        "use_face_rects": false
+        "use_face_rects": false,
+        "preserve_detail": true
       },
       "model_ref": "alibaba-skin-tone-smoothing"
     }

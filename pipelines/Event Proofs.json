@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "name": "Event Proofs",
+  "stages": [
+    {
+      "id": "proofs-white-balance",
+      "operation": "core.white_balance",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "mode": "Automatic",
+        "blend": 0.45
+      }
+    },
+    {
+      "id": "proofs-exposure",
+      "operation": "core.auto_exposure",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "strength": 0.5,
+        "max_stops": 0.8
+      }
+    },
+    {
+      "id": "proofs-levels",
+      "operation": "core.auto_levels",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "mode": "Linked RGB",
+        "shadow_clip": 0.05,
+        "highlight_clip": 0.05,
+        "blend": 0.25
+      }
+    }
+  ]
+}

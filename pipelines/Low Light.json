@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "name": "Low Light",
+  "stages": [
+    {
+      "id": "dim-tone",
+      "operation": "core.shadows_highlights",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "exposure": 0.35,
+        "highlights": -28,
+        "shadows": 20,
+        "whites": -50,
+        "blacks": -12,
+        "contrast": 0
+      }
+    },
+    {
+      "id": "dim-grain",
+      "operation": "core.low_pass",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "radius": 0.8,
+        "blend": 0.12
+      }
+    }
+  ]
+}

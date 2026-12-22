@@ -88,30 +88,89 @@ the selected preset path separately so those edits still count as unsaved.
 
 ### Portrait presets
 
-The default `pipelines` folder includes [Natural](../pipelines/Natural.json)
-and [Beauty](../pipelines/Beauty.json). Both use automatic white balance with
-35% blending and automatic exposure at 35% strength with a half-stop limit.
-The skin stages use the exposed face/body mask. The following initial values
-are editable on their stage cards.
+Choose one starting point in **Preset**. Loading another replaces the stage
+list. Double-click a photo, choose **Run pipeline** and compare at **Fit** for
+overall color and **100%** for texture. Pin a few different faces and lighting
+conditions before tuning a batch. All strengths are editable starting values.
+With a custom folder, use **Open JSON…** on a file in [pipelines](../pipelines)
+and **Save JSON…** to keep a copy under a new filename.
 
-| Skin treatment | Natural | Beauty |
+#### Portraits and skin
+
+| Preset | When to use it | What to check |
 | --- | --- | --- |
-| Local tone evening strength | 30% | 60% |
-| Neighborhood radius | 16 px | 32 px |
-| Per-channel color shift limit before strength | 4% of local luminance | 8% of local luminance |
-| Alibaba smoothing | Off (stage omitted) | 30% strength on exposed skin |
+| [Natural](../pipelines/Natural.json) | Everyday portraits. Mild white balance and exposure, then 30% local color evening on face and body skin. | Freckles, facial hair and existing color casts. |
+| [Beauty](../pipelines/Beauty.json) | A stronger finish. The same global corrections, 60% local evening and 30% smoothing through a refreshed skin mask. | Fine texture, makeup and clothing edges. |
+| [Studio Headshot](../pipelines/Studio%20Headshot.json) | Controlled light. Light white balance, 40% shine reduction, 40% skin evening and a fine High Pass finish. | Sharpening affects the whole frame. Reduce its Blending if pores or hair edges look harsh. |
+| [Bridal Portrait](../pipelines/Bridal%20Portrait.json) | Lift shadows and soften highlights while keeping the existing white balance. Adds 20% shine reduction, 35% local evening and 18% masked smoothing. | Dress texture, makeup highlights and skin along the neckline. |
+| [Group Portrait](../pipelines/Group%20Portrait.json) | Meter faces together, limit exposure changes, reduce shine gently and even color over a small 12 px radius. | Inspect every face. The exposure shift is shared. Touching subjects can share a skin neighborhood. |
+| [Face ReTouch](../pipelines/Face%20ReTouch.json) | Repair spots at 50%, then smooth at 25% inside detected rectangles with a 16 px margin. | Review the boxes, permanent marks and crop edges. Keep face detection enabled. |
+| [Flash Shine](../pipelines/Flash%20Shine.json) | Reduce bright, neutral reflections on exposed skin at 65% without a global tone change. | Check the eye, brow and lip protection overlay and intentional highlights. |
+| [Uneven Skin Tone](../pipelines/Uneven%20Skin%20Tone.json) | Even patchy face and body color at 55% while preserving luminance. Useful after separate color grading. | Inspect hands and neck. Reduce the 28 px radius near boundaries. |
 
-Both need the local SelfieMulticlass ONNX checkpoint. Beauty additionally needs
-the Alibaba smoothing checkpoint and a PyTorch CPU or CUDA setup. Its second
-mask stage measures the pixels after local tone evening. The smoothing stage
-requests permission before resizing a frame over 5,000 pixels on its longest
-side. Model filenames and installation instructions are on the stage cards.
-[Exposed Skin Mask](stages.md#exposed-skin-mask) and [Alibaba smoothing](stages.md#alibaba-skin-retouching-stage).
+Natural and Beauty use 35% automatic white balance blending and 35% automatic
+exposure strength with a 0.5 EV limit. Their local evening radii are 16 and
+32 px respectively. Maximum color shifts before strength are 4% and 8% of
+local luminance. Neither includes blemish removal.
 
-Blemish removal is opt-in. Review freckles, makeup and skin boundaries at 100%
-before settling on strengths for a studio set. Visual acceptance is pending.
-With a custom preset folder, open either shipped JSON through **Open JSON…**
-and use **Save JSON…** to place an editable copy in that folder.
+#### Lighting, color and detail
+
+| Preset | What it does | What to check |
+| --- | --- | --- |
+| [Backlit Portrait](../pipelines/Backlit%20Portrait.json) | Only brightens a dim subject. Uses 80% strength with a 2 EV limit and full background protection. | Hair edges, deep shadows and noise. |
+| [Overexposed Portrait](../pipelines/Overexposed%20Portrait.json) | Only darkens a bright subject. Uses 75% strength with a 1.5 EV limit and full background protection. | Already clipped areas cannot regain lost detail. |
+| [Portrait Exposure Test](../pipelines/Portrait%20Exposure%20Test.json) | Full reference workflow for mixed exposures. Meters in either direction, adjusts the whole frame, cleans up and smooths face crops, then evens exposed skin. | Includes blemish removal. Compare against the two exposure-only presets to isolate lighting changes. |
+| [Event Proofs](../pipelines/Event%20Proofs.json) | Automatic white balance, limited auto exposure and a light linked-RGB stretch across each frame. | Check colored lighting and consistency between shots. |
+| [Low Light](../pipelines/Low%20Light.json) | Lifts a dark scene by 0.35 EV with extra shadow lift, highlight control and a light 12% Low Pass blend. | This fixed treatment also softens fine detail. Check noise and eyelashes. |
+| [Editorial Color](../pipelines/Editorial%20Color.json) | Applies a 25% CSRNet grade, contrast shaping and a 20% High Pass overlay. | Review skin, fabrics and product colors across the series. |
+| [Warm Film](../pipelines/Warm%20Film.json) | Uses fixed RGB, red and blue curves to lift blacks, soften whites and warm midtones across a set. | Check neutral colors. Skip for color-critical work. |
+| [Soft Focus Repair](../pipelines/Soft%20Focus%20Repair.json) | Estimates missed focus on detected faces and applies four Richardson–Lucy iterations at 55% blending. | Correction covers the whole image. Check catchlights, grain and sharp areas. |
+| [Motion Blur Repair](../pipelines/Motion%20Blur%20Repair.json) | Measures a straight streak and applies Wiener correction at 60% blending with 40% noise control. | Inspect high-contrast edges for ringing. Curved or mixed motion can defeat the estimate. |
+
+Try **Soft Focus Repair** or **Motion Blur Repair** first. Each measures the
+photo before editing. An inconclusive measurement leaves it unchanged with
+a warning. Try one repair at a time.
+
+#### Personal photos only
+
+These [Restormer v1.0 checkpoints](decisions/0008-deblurring.md) lack confirmed
+commercial rights. Keep both presets out of paid work. Each runs one model on
+the entire photo, even if it is already sharp. In one test, Soft Focus AI
+made a blurred crop less faithful to the original. Start with one image and
+compare at **100%**. The CPU can take considerable time on large files.
+
+| Preset | When to try it | What to check |
+| --- | --- | --- |
+| [Soft Focus AI (non-commercial)](../pipelines/Soft%20Focus%20AI%20%28non-commercial%29.json) | Missed focus without a usable face estimate. Blends 15% of the model output, then adds a 20% High Pass overlay. | Check brightness, skin texture and intentionally soft backgrounds. Disable High Pass if edges develop halos. |
+| [Motion Blur AI (non-commercial)](../pipelines/Motion%20Blur%20AI%20%28non-commercial%29.json) | Camera shake or movement without one clear straight streak. Starts at 20% blending. | Doubled edges and invented detail in hair, lettering and small highlights. |
+
+#### Models and targeting
+
+- **Event Proofs**, **Low Light**, **Warm Film** and **Motion Blur Repair**
+  work without checkpoint files. Use **AI models → Details** for the exact
+  paths and versions of the others. Check that all cards are ready and enabled.
+- [Portrait exposure](stages.md#automatic-portrait-exposure) uses YuNet,
+  PP-HumanSeg and SelfieMulticlass. The exposure step skips unreliable or
+  conflicting face readings. Other enabled steps can still run.
+- Local evening and masked smoothing use [SelfieMulticlass](stages.md#exposed-skin-mask).
+  Shine reduction also uses YuNet and FaceMesh V2 in these presets. The
+  [feature protection](stages.md#protect-facial-features) applies to shine
+  reduction only. Use **Preview in pipeline → Show affected pixels** to inspect
+  an edit after its analysis stages.
+- **Face ReTouch** and **Portrait Exposure Test** use YuNet and separate
+  [Alibaba cleanup and smoothing](stages.md#alibaba-skin-retouching-stage)
+  checkpoints. If face detection is missing or off, a face-targeted Alibaba
+  stage can act on the whole image. A ready detector reporting zero faces
+  skips that edit. Beauty and Bridal Portrait use just the smoothing checkpoint
+  with an exposed-skin mask. For inputs over 5,000 px the app asks before
+  resizing. These presets retain the full-size source detail when applying
+  the resized correction.
+- Soft Focus Repair uses YuNet for the measurement. Editorial Color uses
+  [CSRNet](stages.md#auto-color-grade). For either [automatic blur
+  detector](stages.md#deblurring), check **Preview in pipeline** on the
+  detector and adjust Blending on its repair stage before export.
+
+See the [local checks and remaining review](verification/portrait-presets.md).
 
 ### Portable pipeline format
 

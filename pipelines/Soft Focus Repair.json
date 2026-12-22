@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "name": "Soft Focus Repair",
+  "stages": [
+    {
+      "id": "focus-faces",
+      "operation": "analysis.face_detection",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "threshold": 0.8
+      },
+      "model_ref": "opencv-yunet-2023mar"
+    },
+    {
+      "id": "focus-estimate",
+      "operation": "analysis.defocus_blur",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "area": "Detected faces"
+      }
+    },
+    {
+      "id": "focus-restore",
+      "operation": "core.deblur_richardson_lucy",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "blur_type": "Auto defocus",
+        "iterations": 4,
+        "blend": 0.55
+      }
+    }
+  ]
+}

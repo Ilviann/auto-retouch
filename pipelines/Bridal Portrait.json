@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "name": "Bridal Portrait",
+  "stages": [
+    {
+      "id": "bridal-tone",
+      "operation": "core.shadows_highlights",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "exposure": 0,
+        "highlights": -10,
+        "shadows": 12,
+        "whites": 0,
+        "blacks": 0,
+        "contrast": 0
+      }
+    },
+    {
+      "id": "bridal-faces",
+      "operation": "analysis.face_detection",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "threshold": 0.8
+      },
+      "model_ref": "opencv-yunet-2023mar"
+    },
+    {
+      "id": "bridal-features",
+      "operation": "analysis.protect_facial_features",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {},
+      "model_ref": "mediapipe-face-mesh-v2"
+    },
+    {
+      "id": "bridal-skin",
+      "operation": "analysis.exposed_skin",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {},
+      "model_ref": "selfie-multiclass-256x256-onnx"
+    },
+    {
+      "id": "bridal-shine",
+      "operation": "retouch.skin_shine_reduction",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "strength": 0.2,
+        "protect_features": true
+      }
+    },
+    {
+      "id": "bridal-evening",
+      "operation": "retouch.local_skin_tone_evening",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "strength": 0.35,
+        "radius": 20,
+        "max_shift": 5
+      }
+    },
+    {
+      "id": "bridal-smoothing",
+      "operation": "retouch.alibaba_skin_tone_smoothing",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "strength": 0.18,
+        "use_exposed_skin": true,
+        "use_face_rects": false,
+        "preserve_detail": true
+      },
+      "model_ref": "alibaba-skin-tone-smoothing"
+    }
+  ]
+}

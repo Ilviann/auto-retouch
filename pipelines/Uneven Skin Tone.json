@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "name": "Uneven Skin Tone",
+  "stages": [
+    {
+      "id": "skin-tone-skin",
+      "operation": "analysis.exposed_skin",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {},
+      "model_ref": "selfie-multiclass-256x256-onnx"
+    },
+    {
+      "id": "skin-tone-evening",
+      "operation": "retouch.local_skin_tone_evening",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "strength": 0.55,
+        "radius": 28,
+        "max_shift": 7
+      }
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "name": "Warm Film",
+  "stages": [
+    {
+      "id": "film-rgb",
+      "operation": "core.levels",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "channel": "RGB",
+        "input_black": 0,
+        "gamma": 1.02,
+        "input_white": 255,
+        "output_black": 10,
+        "output_white": 249
+      }
+    },
+    {
+      "id": "film-red",
+      "operation": "core.levels",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "channel": "Red",
+        "input_black": 0,
+        "gamma": 1.04,
+        "input_white": 255,
+        "output_black": 0,
+        "output_white": 255
+      }
+    },
+    {
+      "id": "film-blue",
+      "operation": "core.levels",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "channel": "Blue",
+        "input_black": 0,
+        "gamma": 0.96,
+        "input_white": 255,
+        "output_black": 3,
+        "output_white": 252
+      }
+    }
+  ]
+}

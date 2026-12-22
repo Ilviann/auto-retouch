@@ -49,12 +49,20 @@ The runtime foundation (milestone 1a) and pipeline contracts/reference stages (3
 are implemented. The Qt window shows startup settings and loaded stage cards with
 on/off controls, numeric parameters, asset errors, and dependency status. Headless
 services support add/remove/reorder, atomic JSON save/load, and last-used restore.
-Choose **Natural** or **Beauty** in the **Preset** picker above the stages.
-Both apply mild automatic white balance and exposure correction. **Natural**
-gently evens exposed-skin color. **Beauty** increases the evening strength
-and adds masked skin-tone smoothing. Select a studio photo and choose **Run
-pipeline** to compare the result at 100%. Use **Save JSON…** with a new filename
-to keep your own settings. [Preset settings and model requirements](docs/pipeline.md#portrait-presets).
+
+**Choose a retouching preset**
+
+Use **Preset** above the stages. Start with **Natural** for light skin work or
+**Beauty** for stronger evening and masked smoothing. If you already like the
+color and exposure, try **Flash Shine**, **Uneven Skin Tone** or **Face ReTouch**
+for a more specific edit. **Backlit Portrait** lifts a dim subject against a
+bright background. **Low Light** lifts the whole scene.
+
+Double-click a thumbnail and choose **Run pipeline**. Compare at **Fit** and
+**100%** before running the batch. Use **Save JSON…** with a new filename to
+keep your own settings. The [preset guide](docs/pipeline.md#portrait-presets)
+covers all 19 choices, including four that need no model files. The two
+Restormer presets ending in **(non-commercial)** are for personal photos only.
 
 Add **Blemish cleanup (Alibaba)** for localized repairs
 and **Skin tone smoothing (Alibaba)** for tonal adjustments. Each has its own

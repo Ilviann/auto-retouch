@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "name": "Motion Blur AI (non-commercial)",
+  "stages": [
+    {
+      "id": "motion-restormer",
+      "operation": "retouch.deblur_restormer_motion",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "blend": 0.2
+      },
+      "model_ref": "restormer-motion"
+    }
+  ]
+}

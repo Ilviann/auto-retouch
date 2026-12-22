@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "name": "Flash Shine",
+  "stages": [
+    {
+      "id": "flash-faces",
+      "operation": "analysis.face_detection",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "threshold": 0.8
+      },
+      "model_ref": "opencv-yunet-2023mar"
+    },
+    {
+      "id": "flash-features",
+      "operation": "analysis.protect_facial_features",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {},
+      "model_ref": "mediapipe-face-mesh-v2"
+    },
+    {
+      "id": "flash-skin",
+      "operation": "analysis.exposed_skin",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {},
+      "model_ref": "selfie-multiclass-256x256-onnx"
+    },
+    {
+      "id": "flash-shine",
+      "operation": "retouch.skin_shine_reduction",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "strength": 0.65,
+        "protect_features": true
+      }
+    }
+  ]
+}

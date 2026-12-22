@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "name": "Editorial Color",
+  "stages": [
+    {
+      "id": "editorial-grade",
+      "operation": "retouch.auto_color_grade",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "strength": 0.25
+      },
+      "model_ref": "csrnet-color-grade"
+    },
+    {
+      "id": "editorial-tone",
+      "operation": "core.shadows_highlights",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "exposure": 0,
+        "highlights": -8,
+        "shadows": 5,
+        "whites": 0,
+        "blacks": 0,
+        "contrast": 8
+      }
+    },
+    {
+      "id": "editorial-detail",
+      "operation": "core.high_pass",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "radius": 1.6,
+        "blend_mode": "overlay",
+        "blend": 0.2
+      }
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "name": "Motion Blur Repair",
+  "stages": [
+    {
+      "id": "motion-estimate",
+      "operation": "analysis.motion_blur",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {}
+    },
+    {
+      "id": "motion-restore",
+      "operation": "core.deblur_wiener",
+      "operation_version": 1,
+      "enabled": true,
+      "parameters": {
+        "blur_type": "Auto motion",
+        "noise": 0.4,
+        "blend": 0.6
+      }
+    }
+  ]
+}
