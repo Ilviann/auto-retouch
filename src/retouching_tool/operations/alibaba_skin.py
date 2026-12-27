@@ -10,6 +10,7 @@ from ..pipeline.assets import ModelFile, ModelManifest
 from ..pipeline.definition import BooleanParameter, MaskTargetParameter, OperationDescriptor, Parameter, ResizeLimit, SCALING_PARAMETERS
 from ..pipeline.image_state import EXPOSED_SKIN, FACE_REGIONS, FaceRegion, ImageState
 from ..imaging.skin_matte import blend_skin
+from .base import TileCounter
 from .scale_graph import StageScaler
 
 MAX_INPUT_SIDE = 5000
@@ -49,6 +50,7 @@ SMOOTHING = replace(DESCRIPTOR, operation="retouch.alibaba_skin_tone_smoothing",
 BLEMISH = replace(DESCRIPTOR, operation="retouch.alibaba_blemish_cleanup",
                   parameters=(*DESCRIPTOR.parameters, PRESERVE_DETAIL),
                   title="Blemish cleanup (Alibaba)", model_refs=(BLEMISH_MODEL.ref,),
+                  speed_note="Can be slow on CPU when cleaning the whole photo or many faces.",
     description="Clean up local blemishes on detected faces or the full image.")
 
 
@@ -218,11 +220,22 @@ class AlibabaSkin:
         self.runtime.emit("RETOUCH_TARGET_SELECTED", "Selected the input for skin retouching.",
                           target="face_regions" if crops is not None else target,
                           use_face_rects=self.use_face_rects and mask is None, region_count=1 if crops is None else len(crops))
+        counter = None
+
+        def infer(rgb):
+            nonlocal counter
+            # Start after crop validation and resize consent, before the first detector call.
+            if counter is None and self.runtime.on_tile_progress and BLEMISH_MODEL.files[0] in self.model.files:
+                from .alibaba_inference import repair_tile_count
+                sizes = (crop.processing_size for crop in crops) if crops else (rgb.shape[1::-1],)
+                counter = TileCounter(sum(repair_tile_count(*size) for size in sizes), self.runtime.on_tile_progress)
+            return self.networks.apply(rgb, self.scaler.methods, self.strength, counter)
+
         try:
             pixels = retouch_regions(state.pixels, crops, resize=partial(self.scaler.resize, self.runtime),
                                      preserve_detail=self.preserve_detail,
                                      resize_approved=self.runtime.resize_approved,
-                                     infer=lambda rgb: self.networks.apply(rgb, self.scaler.methods, self.strength),
+                                     infer=infer,
                                      emit=self.runtime.emit, stage_id=self.runtime.stage.id, title=self.descriptor.title)
             if mask is not None:
                 pixels = blend_skin(state.pixels, pixels, mask)

@@ -31,6 +31,15 @@ Preview stage events carry the preview request ID for correlation with picture
 failures. Thumbnail failures identify the indexed photo
 and appear on its tile. Display and processing errors preserve their technical
 causes in the local logs.
+
+`PREVIEW_TILE_PROGRESS` records the device, completed and total tile counts and
+elapsed milliseconds for a tiled model. INFO records the start, first tile,
+first completed tile after each 30-second logging interval and final tile.
+The desktop receives every count independently of log verbosity.
+`PREVIEW_CANCELLED` records a requested stop at INFO with the request, image
+and available stage context. A canceled preview releases stage resources and
+returns no partial output. Model errors still include their technical causes.
+
 Each successful source decode records oriented dimensions and color handling under
 `INPUT_JPEG_DECODED`, `INPUT_AVIF_DECODED`, `INPUT_JXL_DECODED`, `INPUT_PNG_DECODED`,
 `INPUT_TIFF_DECODED`, `INPUT_BMP_DECODED` or `INPUT_DNG_DECODED`. DNG inputs report decoder availability, unsupported camera data or development failures through `DNG_CODEC_UNAVAILABLE`, `INPUT_DNG_UNSUPPORTED` or `INPUT_DNG_DECODE_FAILED`. A scan with duplicate filename stems

@@ -4,6 +4,7 @@ from ..errors import RetouchingError
 from ..pipeline.assets import ModelFile, ModelManifest
 from ..pipeline.definition import OperationDescriptor, Parameter
 from ..pipeline.image_state import ImageState
+from .base import TileCounter
 from .onnx_session import open_session
 
 
@@ -34,20 +35,23 @@ NAFNET_MODEL = ModelManifest(
     "https://huggingface.co/opencv/deblurring_nafnet#license",
     commercial_use_confirmed=True)
 
+RESTORMER_SPEED = "Slow on large photos. Full-resolution previews can take many minutes on CPU."
+
 DEFOCUS = OperationDescriptor(
     "retouch.deblur_restormer_defocus", 1, "Deblur missed focus (Restormer)",
     changes_pixels=True, model_refs=(DEFOCUS_MODEL.ref,), backends=DEFOCUS_MODEL.backends,
-    inference_runtime="pytorch",
+    inference_runtime="pytorch", speed_note=RESTORMER_SPEED,
     description="Reduce missed focus in a single photo. Check eyes and intentionally soft backgrounds at 100%.")
 MOTION = OperationDescriptor(
     "retouch.deblur_restormer_motion", 1, "Deblur motion (Restormer)",
     changes_pixels=True, model_refs=(MOTION_MODEL.ref,), backends=MOTION_MODEL.backends,
-    inference_runtime="pytorch",
+    inference_runtime="pytorch", speed_note=RESTORMER_SPEED,
     description="Reduce streaks from camera shake or moving subjects. Check fine edges at 100%.")
 NAFNET = OperationDescriptor(
     "retouch.deblur_nafnet_reds", 1, "Deblur motion (NAFNet REDS)",
     parameters=(Parameter("guide_sigma", "Guide smoothing (px)", .8, 0, 1.5),),
     changes_pixels=True, model_refs=(NAFNET_MODEL.ref,), backends=NAFNET_MODEL.backends,
+    speed_note="Slow on large photos. The model processes overlapping tiles at full resolution.",
     description="Reduce motion blur. Guide smoothing limits sensitivity to noise while preserving the original "
                 "detail underneath the correction. Set it to zero for direct model output.")
 
@@ -97,12 +101,15 @@ def _guide(rgb, sigma):
     return rgb
 
 
-def _tiles(pixels, infer, *, nafnet, guide_sigma=0):
+def _tiles(pixels, infer, *, nafnet, guide_sigma=0, progress=None):
     import numpy as np
 
+    rows = tuple(_axis(len(pixels), fixed=nafnet))
+    columns = tuple(_axis(pixels.shape[1], fixed=nafnet))
+    counter = TileCounter(len(rows) * len(columns), progress)
     output = np.zeros_like(pixels)
-    for y, h, wy in _axis(len(pixels), fixed=nafnet):
-        for x, w, wx in _axis(pixels.shape[1], fixed=nafnet):
+    for y, h, wy in rows:
+        for x, w, wx in columns:
             region = (slice(y, y + len(wy)), slice(x, x + len(wx)))
             # Use real neighbors to fill the final tile. Only images smaller than the
             # model input need reflection. Keep the same overlap and discard extra context.
@@ -135,6 +142,7 @@ def _tiles(pixels, infer, *, nafnet, guide_sigma=0):
             encoded = encoded[dy:dy + len(wy), dx:dx + len(wx)].clip(0, 1)
             linear = np.where(encoded <= .04045, encoded / 12.92, ((encoded + .055) / 1.055) ** 2.4)
             output[region] += linear * (wy[:, None] * wx)[..., None]
+            counter.advance()
     return output.clip(0, 1, out=output)
 
 
@@ -181,7 +189,8 @@ class NeuralDeblur:
 
     def process(self, state):
         try:
-            pixels = _tiles(state.pixels, self._infer, nafnet=self.model == NAFNET_MODEL, guide_sigma=self.guide_sigma)
+            pixels = _tiles(state.pixels, self._infer, nafnet=self.model == NAFNET_MODEL, guide_sigma=self.guide_sigma,
+                            progress=self.runtime.on_tile_progress)
         except RetouchingError:
             raise
         except Exception as exc:

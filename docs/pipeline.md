@@ -430,7 +430,21 @@ refresh after a short debounce. Other parameters enter the preview when the
 user selects **Preview changes**. Automatic renders use a fixed-size footer bar
 that stays visible between updates. Stages with manual parameters open a
 window-modal progress panel on their initial render and on **Preview changes**.
-Both bars animate while rendering because the renderer reports completion only.
+Both bars animate during work with no known total. Restormer (both stages),
+NAFNet REDS, Auto color grade and Blemish cleanup show a speed note even on
+folded cards. Their previews report the device and completed tiles. The estimate
+uses the average time per tile so far for the current stage. Tile costs can vary,
+especially between color grading passes or when blemish repair skips empty tiles.
+During the first tiled stage render, the input appears once available. For
+automatic previews the empty result pane shows the running stage, percentage
+and elapsed time. Manual previews use their progress dialog.
+
+**Cancel preview** keeps the window and draft open. Use **Preview changes**
+or **Run pipeline** to try again. Closing a preview also requests cancellation.
+An active native inference call must return before processing can stop. The
+five models above check for cancellation between tiles. Other stages check
+at stage boundaries. Unfinished results never replace a completed comparison.
+
 Only the latest requested settings can update the panes. **Previous** and
 **Next** use the current draft on each new photo and request fresh resize
 approval where required. Pinned photos can be inspected even if excluded.
@@ -442,8 +456,10 @@ Originals and thumbnails use local orientation and color conversion. Processing
 previews run at full working resolution on the desktop command thread while the
 batch worker is idle. Neural previews also take the batch runner lock across
 processes. The stage comparison retains one validated input and, when the
-combined float RGB buffers fit in 768 MiB, one blended result for display-mode
-changes. No comparison survives navigation to another photo or closing the
+combined float RGB buffers fit in 768 MiB, one result for display-mode changes.
+For a model that changes only pixels, the cache holds the full-opacity Normal
+result. Changing Blending or Blend mode reapplies the shared blend calculation
+without another inference. No comparison survives navigation to another photo or closing the
 window. The service supplies full-resolution sRGB bytes
 for inspection and a 1,600-pixel overview for large images. Available luminance
 measurements accompany the result. The person

@@ -33,4 +33,9 @@ class ColorGradeTests(unittest.TestCase):
                 rgb = rgb.clamp(0, 1)
                 expected = torch.where(rgb <= .04045, rgb / 12.92, ((rgb + .055) / 1.055).pow(2.4))
                 expected = (expected * .5 + linear * .5)[0].permute(1, 2, 0).numpy()
-                np.testing.assert_allclose(network.grade(pixels, .5), expected, rtol=0, atol=2e-6)
+                progress = []
+                actual = network.grade(pixels, .5, lambda done, total: progress.append((done, total)))
+                np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-6)
+                # Both the conditioning pass and the output pass count towards the same total.
+                total = 2 if height < 256 else 13
+                self.assertEqual(progress, [(n, total) for n in range(total + 1)])

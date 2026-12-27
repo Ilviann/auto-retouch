@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import QAction, QFont, QFontDatabase, QFontMetrics
 from retouching_tool.application.contracts import StartupSnapshot
 from retouching_tool.application.pipeline_service import PipelineService
-from retouching_tool.application.preview import DisplayImage, PicturePreview
+from retouching_tool.application.preview import DisplayImage, PicturePreview, TileProgress
 from retouching_tool.application.service import ApplicationService
 from retouching_tool.cli import LaunchOptions
 from retouching_tool.config import SCALING_METHODS, ScalingSettings, load_config
@@ -184,12 +184,17 @@ class QtIntegrationTests(unittest.TestCase):
             self.app.processEvents()
             cards = window.pipeline_page.stage_cards
             focus, motion, nafnet, wiener = [cards[item.stage.id] for item in editor.status.stages]
+            self.assertIsNone(wiener.findChild(QLabel, "stageSpeedNote"))
+            self.assertIn("Slow", nafnet.findChild(QLabel, "stageSpeedNote").text())
             for card in (focus, motion):
                 self.assertFalse(card.toggle.isEnabled())
                 for expanded in (False, True):
                     card.expand.setChecked(expanded)
                     self.app.processEvents()
                     badge = card.license_badge
+                    speed = card.findChild(QLabel, "stageSpeedNote")
+                    self.assertTrue(speed.isVisibleTo(card))
+                    self.assertIn("minutes on CPU", speed.text())
                     self.assertTrue(badge.isVisibleTo(card))
                     self.assertEqual(badge.text(), "non-commercial")
                     self.assertIn("personal", badge.toolTip())
@@ -215,6 +220,7 @@ class QtIntegrationTests(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(focus.toggle.isChecked())
             self.assertTrue(focus.license_badge.isVisibleTo(focus))
+            self.assertTrue(focus.findChild(QLabel, "stageSpeedNote").isVisibleTo(focus))
 
     def test_scaling_help_tracks_defaults_overrides_and_reverted_preview(self):
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as resources:
@@ -345,6 +351,42 @@ class QtIntegrationTests(unittest.TestCase):
                     dialog.close()
                     dialog.deleteLater()
                     self.app.sendPostedEvents(dialog, QEvent.Type.DeferredDelete)
+
+    def test_cancel_manual_render_keeps_draft_and_ignores_late_completion(self):
+        settings = tuple((p.name, p.default) for p in NAFNET.editable_parameters)
+        stage = StageDefinition("manual", NAFNET.operation, 1, True, settings, model_ref=NAFNET_MODEL.ref)
+        dialog = StagePreviewWindow(None, stage, NAFNET, "fixture", through_stage=False,
+                                    submit=lambda *_: Future(), save=None)
+        self.addCleanup(dialog.deleteLater)
+        dialog.show()
+        dialog.start_preview()
+        first = DisplayImage(1, 1, bytes([10, 20, 30]))
+        second = DisplayImage(1, 1, bytes([80, 90, 100]))
+        dialog._future.set_result(PicturePreview("one", "test", first, first))
+        dialog._finish_preview()
+        dialog._controls["guide_sigma"].setValue(.5)
+        dialog.apply_preview.click()
+        modal = dialog.render_dialog
+        dialog.progress.tiles = TileProgress(NAFNET.title, "directml", 2, 5, 6)
+        dialog._finish_preview()
+        self.assertTrue(modal.cancel_preview.isVisible())
+        self.assertEqual((modal.bar.value(), modal.bar.maximum()), (2, 5))
+        self.assertIn("~9s left", modal.message.text())
+        # The render completed just before the click, but Qt has not consumed it.
+        dialog._future.set_result(PicturePreview("two", "test", first, second))
+        modal.cancel_preview.click()
+        dialog._finish_preview()
+        self.assertFalse(modal.isVisible())
+        self.assertEqual(dialog._draft["guide_sigma"], .5)
+        self.assertTrue(dialog.apply_preview.isEnabled())
+        self.assertEqual(dialog.comparison.after.pixmap().toImage().pixelColor(0, 0).red(), 10)
+        dialog.apply_preview.click()
+        self.assertFalse(dialog.progress.cancelled)
+        dialog._future.set_result(PicturePreview("three", "test", first, second))
+        dialog._finish_preview()
+        self.assertEqual(dialog.comparison.after.pixmap().toImage().pixelColor(0, 0).red(), 80)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
+            dialog.close()
 
     def test_stage_preview_mode_follows_latest_request_without_changing_settings(self):
         settings = {parameter.name: parameter.default for parameter in SHINE.editable_parameters}

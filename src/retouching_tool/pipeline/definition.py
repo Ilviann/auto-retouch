@@ -150,6 +150,7 @@ class OperationDescriptor:
     ordered_parameter_pairs: tuple[tuple[str, str], ...] = ()
     input_histogram: bool = False
     description: str = ""
+    speed_note: str = ""
 
     @property
     def editable_parameters(self):

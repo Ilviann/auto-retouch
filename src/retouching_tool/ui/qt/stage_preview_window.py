@@ -1,18 +1,20 @@
 """Modal stage comparison, including local draft settings and preview scheduling."""
 
+from time import monotonic
+
 from PySide6.QtCore import Qt, QSignalBlocker, QTimer, Signal
 from PySide6.QtWidgets import (QBoxLayout, QDialog, QFormLayout, QFrame, QLabel, QMessageBox, QProgressBar,
                                QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
-from ...application.preview import StagePreviewMode
+from ...application.preview import PreviewProgress, StagePreviewMode
 from ...config import ScalingSettings
-from ...errors import ResizeApprovalRequired, RetouchingError
+from ...errors import PreviewCancelled, ResizeApprovalRequired, RetouchingError
 from ...pipeline.definition import BooleanParameter, MaskTargetParameter
 from ...pipeline.image_state import FACE_REGIONS
 from .controls import Choices, primary, title
 from .editor_task import editor_command
 from .icons import IconLabel, icon
-from .picture_window import PhotoActions, PictureComparison, RenderProgressDialog, preview_footer, statistics_text
+from .picture_window import PhotoActions, PictureComparison, RenderProgressDialog, preview_footer, statistics_text, tile_status
 from .stage_card import ChoiceControl, ScalingControl, parameter_control, populate_parameter_form, update_choice_dependents
 
 
@@ -51,6 +53,7 @@ class StagePreviewWindow(QDialog):
         self._future = None
         self._resize_approvals = ()
         self._failed = False
+        self._cancelled = False
         self._close_requested = False
         self._live_timer = QTimer(self, interval=120, singleShot=True)
         self._live_timer.timeout.connect(self.start_preview)
@@ -68,6 +71,17 @@ class StagePreviewWindow(QDialog):
         self.comparison = PictureComparison("Before this stage" if through_stage else "Source", "After this stage",
                                             photos=self.photos)
         layout.addWidget(self.comparison, 1)
+        # Show progress only in the empty result pane. A refresh keeps both previous images visible.
+        pending = QVBoxLayout(self.comparison.after)
+        pending.addStretch()
+        self.pending_title = title("")
+        self.pending_detail = QLabel(objectName="hint")
+        for label in (self.pending_title, self.pending_detail):
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            label.setWordWrap(True)
+            label.hide()
+            pending.addWidget(label)
+        pending.addStretch()
         self.inspector = QFrame(objectName="inspector")
         self.comparison.workspace.addWidget(self.inspector)
         panel = QVBoxLayout(self.inspector)
@@ -172,6 +186,7 @@ class StagePreviewWindow(QDialog):
         self._has_manual_settings = any(not p.preview_on_change for p in descriptor.editable_parameters)
         self._manual_refresh = self._has_manual_settings
         self.render_dialog = RenderProgressDialog(self)
+        self.render_dialog.cancel_preview.clicked.connect(self._cancel_preview)
         self.apply_preview = QPushButton("Preview changes", objectName="previewChanges", autoDefault=False)
         self.apply_preview.clicked.connect(self._preview_changes)
         self.draft_actions.addWidget(self.apply_preview)
@@ -196,6 +211,9 @@ class StagePreviewWindow(QDialog):
         actions.addWidget(self.ready_mark)
         self.status = QLabel(objectName="previewStatus")
         actions.addWidget(self.status)
+        self.cancel_preview = QPushButton("Cancel preview", autoDefault=False)
+        self.cancel_preview.clicked.connect(self._cancel_preview)
+        actions.addWidget(self.cancel_preview)
         self.live_progress = QProgressBar(accessibleName="Automatic preview progress", textVisible=False,
                                           objectName="liveProgress")
         self.live_progress.setFixedSize(96, 6)
@@ -352,7 +370,7 @@ class StagePreviewWindow(QDialog):
         self._draft[name] = self._original[name] if value == initial else value
         if parameter.preview_on_change:
             self._requested[name] = self._draft[name]
-            if not self._close_requested:
+            if not self._close_requested and (self._future is None or not self.progress.cancelled):
                 self._live_timer.start()
         self._update_actions()
 
@@ -378,6 +396,9 @@ class StagePreviewWindow(QDialog):
             self._update_actions()
             return
         self._submitted = request
+        self.progress = PreviewProgress()
+        self._started = monotonic()
+        self._cancelled = False
         self._future = self._submit(request[0], self._resize_approvals, request[1])
         self._failed = False
         self._poll_timer.start()
@@ -385,12 +406,18 @@ class StagePreviewWindow(QDialog):
 
     def _finish_preview(self):
         if not self._future.done():
+            self._update_progress()
             return
         future, self._future = self._future, None
         self._poll_timer.stop()
         current = (self._requested, self.preview_mode.currentText()) == self._submitted
         try:
             preview = future.result()
+            self.progress.check_cancelled()
+        except PreviewCancelled:
+            self._submitted = None
+            self._cancelled = True
+            self._manual_refresh = False
         except RetouchingError as exc:
             self._failed = current
             if current:
@@ -430,9 +457,48 @@ class StagePreviewWindow(QDialog):
             self._update_actions()
             self.reject()
         else:
-            if not self._live_timer.isActive():
+            if not self._cancelled and not self._live_timer.isActive():
                 self.start_preview()
             self._update_actions()
+
+    def _cancel_preview(self):
+        self._live_timer.stop()
+        self.progress.cancel()
+        self._update_progress()
+
+    def _update_progress(self):
+        tiles = self.progress.tiles
+        stopping = self.progress.cancelled
+        elapsed = int(monotonic() - self._started)
+        original = self.progress.original
+        if tiles and original is not None and self.comparison.before.pixmap().isNull():
+            self.comparison.display_input(original)
+        pending = bool(tiles and not self._manual_refresh and self.comparison.after.pixmap().isNull())
+        if pending:
+            minutes, seconds = divmod(elapsed, 60)
+            self.pending_title.setText(tiles.title)
+            percent = 100 * tiles.completed // tiles.total
+            self.pending_detail.setText(f"{percent}% complete · {minutes}:{seconds:02} elapsed")
+        self.pending_title.setVisible(pending)
+        self.pending_detail.setVisible(pending)
+        if stopping:
+            message = "Stopping after the current tile…" if tiles else "Stopping preview…"
+        elif tiles:
+            message = tile_status(tiles)
+        else:
+            message = f"Rendering preview… {elapsed}s"
+        self.cancel_preview.setEnabled(not stopping)
+        self.status.setText(message)
+        self.status.setToolTip(tiles.title if tiles else "")
+        if self._manual_refresh:
+            if tiles:
+                message = f"{tiles.title}\n{message}"
+            self.render_dialog.show_progress(message, tiles, stopping)
+        elif tiles:
+            self.live_progress.setRange(0, tiles.total)
+            self.live_progress.setValue(tiles.completed)
+        else:
+            self.live_progress.setRange(0, 0)
 
     def _update_actions(self):
         unapplied = self._draft != self._requested
@@ -461,26 +527,33 @@ class StagePreviewWindow(QDialog):
             scope = "Apply affects all included photos" if self.stage.enabled else "Apply saves settings and keeps this stage off"
             self.scope_note.setText(f"{scope} · {matches} viewed with these settings{pending}")
         busy = self._future is not None
-        message = "Finishing preview before closing…" if self._close_requested else "Rendering preview…"
-        self.render_dialog.message.setText(message)
         self.render_dialog.close_preview.setEnabled(not self._close_requested)
-        self.render_dialog.setVisible(busy and self._manual_refresh)
-        self.live_progress.setRange(0, 0 if busy and not self._manual_refresh else 1)
-        self.live_progress.setValue(0)
+        self.cancel_preview.setVisible(busy and not self._manual_refresh)
         if busy:
-            self.status.setText(message)
-        elif unapplied or self._live_timer.isActive():
-            self.status.setText("Changes pending")
+            self._update_progress()
         else:
-            self.status.setText("Preview failed" if self._failed else "Ready")
+            self.live_progress.setRange(0, 1)
+            self.live_progress.setValue(0)
+            self.pending_title.hide()
+            self.pending_detail.hide()
+            self.status.setToolTip("")
+            if self._cancelled:
+                self.status.setText("Preview canceled")
+            elif unapplied or self._live_timer.isActive():
+                self.status.setText("Changes pending")
+            else:
+                self.status.setText("Preview failed" if self._failed else "Ready")
+        self.render_dialog.setVisible(busy and self._manual_refresh)
         self.ready_mark.setVisible(self.status.text() == "Ready")
-        self.apply_preview.setVisible(self._has_manual_settings or self._failed)
-        self.apply_preview.setEnabled(not self._close_requested and (unapplied or self._failed))
+        retry = self._failed or self._cancelled
+        self.apply_preview.setVisible(self._has_manual_settings or retry)
+        self.apply_preview.setEnabled(not self._close_requested and (unapplied or retry))
 
     def reject(self):
         self._live_timer.stop()
         if self._future is not None:
             self._close_requested = True
+            self.progress.cancel()
             self.close_button.setEnabled(False)
             self._update_actions()
             return
@@ -491,7 +564,8 @@ class StagePreviewWindow(QDialog):
                                           "Save the changed settings for this pipeline stage?",
                                           buttons, QMessageBox.StandardButton.Save)
             if choice == QMessageBox.StandardButton.Cancel:
-                self.start_preview()
+                if not self._cancelled:
+                    self.start_preview()
                 return
             if choice == QMessageBox.StandardButton.Save and not self._apply_draft():
                 return

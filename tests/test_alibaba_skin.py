@@ -193,7 +193,8 @@ class AlibabaTests(unittest.TestCase):
 
     def test_inpainting_uses_original_halos_and_blends_only_detected_pixels(self):
         import torch
-        from retouching_tool.operations.alibaba_inference import SkinNetworks
+        from retouching_tool.operations.alibaba_inference import SkinNetworks, repair_tile_count
+        from retouching_tool.operations.base import TileCounter
 
         nets = SkinNetworks.__new__(SkinNetworks)
         roi = torch.full((1, 3, 9, 518), -.5)
@@ -206,7 +207,12 @@ class AlibabaTests(unittest.TestCase):
             return torch.ones_like(masked)
 
         nets.repair = repair
-        result = nets._repair_tiles(roi, weight)
+        progress = []
+        counter = TileCounter(2 * repair_tile_count(518, 9), lambda done, total: progress.append((done, total)))
+        result = nets._repair_tiles(roi, weight, counter)
+        # A second region with no detected blemishes advances without any network calls.
+        nets._repair_tiles(roi, torch.zeros_like(weight), counter)
+        self.assertEqual(progress, [(n, 4) for n in range(5)])
         torch.testing.assert_close(result, roi * (1 - weight) + weight)
         self.assertEqual(len(patches), 2)
         torch.testing.assert_close(patches[0][0][:, :, :, 512:], patches[1][0][:, :, :, :64])

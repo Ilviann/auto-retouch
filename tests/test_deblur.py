@@ -9,9 +9,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
+from PIL import Image
 
+from retouching_tool.application.batch import BatchService
 from retouching_tool.application.pipeline_service import PipelineService
-from retouching_tool.errors import RetouchingError
+from retouching_tool.application.preview import PreviewProgress, PreviewService, StagePreviewMode
+from retouching_tool.errors import PreviewCancelled, RetouchingError
 from retouching_tool.jobs.snapshot import model_manifests
 from retouching_tool.operations.deconvolution import RICHARDSON_LUCY, WIENER
 from retouching_tool.operations.neural_deblur import (
@@ -161,6 +164,83 @@ class DeblurTests(unittest.TestCase):
                 result = session.process(state, image_id="photo")
                 load.assert_called_once_with(path, "cpu")
                 np.testing.assert_allclose(result.pixels, .5 * (.25 + ((.5 + .055) / 1.055)**2.4), atol=1e-7)
+
+    def test_preview_cancel_stops_between_tiles_releases_and_can_retry(self):
+        self.install(DEFOCUS_MODEL)
+        stage = self.editor.add_operation(DEFOCUS.operation, 1, model_ref=DEFOCUS_MODEL.ref).stages[0].stage
+        after = self.editor.add_operation(STATISTICS.operation, 1).stages[-1].stage
+        path = self.root / "source.jpg"
+        Image.new("RGB", (700, 40), (96, 72, 48)).save(path)
+        index = BatchService(self.root, self.log).index((path,))
+        image_id = index.images[0].image_id
+        service = PreviewService(self.root, self.editor, self.log)
+        comparison = service.stage_comparison(index, image_id, stage.id, through_stage=False)
+        upstream = service.stage_comparison(index, image_id, after.id, through_stage=True)
+
+        def network(tensor):
+            snapshots.append(progress.tiles)
+            if cancel:
+                progress.cancel()
+            return tensor * .6
+
+        with patch("retouching_tool.operations.restormer.load_network", return_value=network) as load:
+            cancel = True
+            for name, run in (("stage", lambda: comparison.render("stage", {}, progress=progress)),
+                              ("upstream", lambda: upstream.render("upstream", {}, progress=progress)),
+                              ("pipeline", lambda: service.picture(index, image_id, "pipeline", process=True,
+                                                                   progress=progress))):
+                with self.subTest(scope=name):
+                    progress, snapshots = PreviewProgress(), []
+                    with self.assertRaises(PreviewCancelled):
+                        run()
+                    self.assertEqual([(t.title, t.completed, t.total) for t in snapshots], [(DEFOCUS.title, 0, 3)])
+                    events = [call for call in self.log.emit.call_args_list
+                              if call.kwargs.get("preview_request_id") == name]
+                    self.assertEqual([e.args[0] for e in events][-2:], ["STAGE_RELEASED", "PREVIEW_CANCELLED"])
+                    self.assertFalse(any(e.kwargs.get("level") == "ERROR" for e in events))
+                    self.assertEqual(events[-1].kwargs["stage_instance_id"], stage.id)
+                    self.assertEqual(events[-1].kwargs["image_id"], image_id)
+                    self.assertIsNone(comparison._blended)
+                    self.assertIsNone(upstream._baseline)
+
+            cancel = False
+            progress, snapshots = PreviewProgress(), []
+            preview = comparison.render("retry", {"blend": .15}, progress=progress)
+            self.assertEqual([t.completed for t in snapshots], [0, 1, 2])
+            self.assertNotEqual(preview.original, preview.result)
+            events = [c.kwargs for c in self.log.emit.call_args_list if c.args[0] == "PREVIEW_TILE_PROGRESS"
+                      and c.kwargs["preview_request_id"] == "retry"]
+            self.assertEqual([e["completed_tiles"] for e in events], [0, 1, 3])
+            self.assertTrue(all(e["total_tiles"] == 3 and e["backend"] == "cpu" for e in events))
+            self.assertEqual(load.call_count, 4)
+            self.assertIsNone(progress.tiles)
+
+    def test_model_preview_reblends_without_new_inference_and_honors_cache_budget(self):
+        self.install(MOTION_MODEL)
+        stage = self.editor.add_operation(MOTION.operation, 1, model_ref=MOTION_MODEL.ref).stages[0].stage
+        path = self.root / "source.jpg"
+        Image.new("RGB", (16, 24), (96, 72, 48)).save(path)
+        index = BatchService(self.root, self.log).index((path,))
+        image_id = index.images[0].image_id
+        service = PreviewService(self.root, self.editor, self.log)
+        comparison = service.stage_comparison(index, image_id, stage.id, through_stage=True)
+        settings = {"blend": .55, "blend_mode": "screen"}
+        with patch("retouching_tool.operations.restormer.load_network", return_value=lambda t: t * .6) as load:
+            first = comparison.render("initial", {"blend": .15})
+            mixed = comparison.render("reblend", settings)
+            diff = comparison.render("diff", settings, mode=StagePreviewMode.DIFFERENCE)
+            self.assertNotEqual(first.result, mixed.result)
+            self.assertNotEqual(diff.result, mixed.result)
+            self.assertEqual(comparison.render("zero", {"blend": 0}).result, first.original)
+            self.assertEqual(load.call_count, 1)
+            expected = service.picture(index, image_id, "uncached", stage_id=stage.id, parameters=settings)
+            self.assertEqual(mixed.result, expected.result)
+            comparison.clear()
+            with patch("retouching_tool.application.preview.COMPARISON_PIXEL_BUDGET", 1):
+                comparison.render("large", {})
+                self.assertEqual(comparison.render("large-edit", settings).result, expected.result)
+                self.assertIsNone(comparison._blended)
+            self.assertEqual(load.call_count, 4)
 
     def test_preparation_and_fft_errors_preserve_causes_and_stage_identity(self):
         self.install(DEFOCUS_MODEL)

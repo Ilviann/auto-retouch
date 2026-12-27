@@ -4,6 +4,10 @@ from ..errors import RetouchingError
 from ..imaging.scaling import filter_axis, resize_rgb
 
 
+def repair_tile_count(width, height):
+    return len(range(0, width, 512)) * len(range(0, height, 512))
+
+
 def _filter_tensor(image, axis, target, method):
     """Keep the image and all weighted sums on the prepared PyTorch device."""
     import torch
@@ -96,7 +100,7 @@ class SkinNetworks:
         feather = torch.minimum(ramp[:, None], ramp[None, :])[None, None]
         return _sample(gain, size, methods).clamp_(0, 1), F.interpolate(feather, size, mode="bilinear", align_corners=False)
 
-    def apply(self, pixels, methods, strength):
+    def apply(self, pixels, methods, strength, counter=None):
         import torch
         import numpy as np
 
@@ -109,7 +113,7 @@ class SkinNetworks:
             weight = None
             if self.detector is not None:
                 weight = self._blemish_weights(roi, methods)
-                roi = self._repair_tiles(roi, weight)
+                roi = self._repair_tiles(roi, weight, counter)
             if self.generator is not None:
                 weight = None
                 gain, feather = self._tone_maps(roi, methods)
@@ -132,7 +136,7 @@ class SkinNetworks:
                     output[rows] = pixels[rows] + strength * (output[rows] - pixels[rows])
             return output
 
-    def _repair_tiles(self, roi, weight):
+    def _repair_tiles(self, roi, weight, counter=None):
         import torch
         import torch.nn.functional as F
 
@@ -144,6 +148,8 @@ class SkinNetworks:
                 h, w = min(512, height - y), min(512, width - x)
                 rows, cols = slice(y, y + h), slice(x, x + w)
                 if not torch.any(weight[:, :, rows, cols]):
+                    if counter:
+                        counter.advance()
                     continue
                 top, left = max(0, y - 32), max(0, x - 32)
                 bottom, right = min(height, y + 544), min(width, x + 544)
@@ -154,4 +160,6 @@ class SkinNetworks:
                 predicted = self.repair(masked, keep)
                 core = (slice(None), slice(None), slice(32, 32 + h), slice(32, 32 + w))
                 result[:, :, rows, cols] = masked[core] + weight[:, :, rows, cols] * predicted[core]
+                if counter:
+                    counter.advance()
         return result

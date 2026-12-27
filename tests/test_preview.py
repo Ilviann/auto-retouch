@@ -9,13 +9,13 @@ from unittest.mock import patch
 
 from PIL import Image, ImageOps
 
-from retouching_tool.application.preview import StagePreviewMode
+from retouching_tool.application.preview import PreviewProgress, StagePreviewMode
 from retouching_tool.application.service import ApplicationService
 from retouching_tool.cli import LaunchOptions
 from retouching_tool.config import load_config
 from retouching_tool.diagnostics.service import Diagnostics
-from retouching_tool.errors import RetouchingError
-from retouching_tool.operations.reference import LUMINANCE, ReferenceOperation
+from retouching_tool.errors import PreviewCancelled, RetouchingError
+from retouching_tool.operations.reference import LUMINANCE, ReferenceOperation, Statistics
 from retouching_tool.pipeline.assets import ModelCatalog, ModelFile, ModelManifest
 from retouching_tool.pipeline.definition import OperationDescriptor
 
@@ -147,6 +147,22 @@ class PreviewTests(unittest.TestCase):
                 self.assertEqual(zero.result, baseline)
         with self.assertRaisesRegex(RetouchingError, "stage that changes pixels"):
             self.service.picture(*args, "analysis", stage_id="statistics-after", show_affected_areas=True)
+
+    def test_cancel_during_non_tiled_stage_stops_before_next_stage(self):
+        progress = PreviewProgress()
+        process = Statistics.process
+
+        def finish_current(operation, state):
+            progress.cancel()
+            return process(operation, state)
+
+        with patch.object(Statistics, "process", finish_current), self.assertRaises(PreviewCancelled):
+            self.service.picture(self.index, self.item.image_id, "stop", process=True, progress=progress)
+        events = [e for e in self.log.records if e.get("preview_request_id") == "stop"]
+        self.assertEqual([e["code"] for e in events][-2:], ["STAGE_RELEASED", "PREVIEW_CANCELLED"])
+        self.assertEqual([e["stage_instance_id"] for e in events if e["code"] == "STAGE_PREPARED"],
+                         ["statistics-before"])
+        self.assertTrue(all(e["severity"] != "ERROR" for e in events))
 
     def test_display_only_changes_reuse_blended_stage_within_budget(self):
         comparison = self.service.stage_comparison(self.index, self.item.image_id, "exposure-reference",

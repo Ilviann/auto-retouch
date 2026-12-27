@@ -1,11 +1,12 @@
 """One prepared stage pass, reusable by future schedulers and preview workers."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
 from time import perf_counter
 
-from ..errors import ResizeApprovalRequired, RetouchingError
+from ..errors import PreviewCancelled, ResizeApprovalRequired, RetouchingError
 from .definition import BLEND, BLEND_MODE, PipelineDefinition, StageDefinition, parse_pipeline
 
 
@@ -30,7 +31,8 @@ def _blend_channels(original, edited, mode):
             raise ValueError(f"Unknown blend mode {mode!r}")
 
 
-def _blend_result(before, result, amount, mode, produced):
+def blend_stage_result(before, result, stage, produced):
+    amount, mode = stage.parameter(BLEND.name), stage.parameter(BLEND_MODE.name)
     if (amount == 1 and mode == "normal") or result.pixels is before.pixels:
         return result
     if result.geometry_revision != before.geometry_revision:
@@ -74,6 +76,7 @@ class StageRuntime:
     preview_request_id: str | None = None
     resize_approved: bool = False
     onnx_backend: str | None = None  # Independent of the model device for PyTorch operations.
+    on_tile_progress: Callable[[int, int], None] | None = None
 
     def emit(self, code, message, *, level="INFO", exc_info=False, **details):
         self.diagnostics.emit(code, message, level=level, exc_info=exc_info, component="pipeline",
@@ -146,8 +149,7 @@ class StageSession:
             result = self.operation.process(current)
             self._validate_result(current, result)
             if desc.changes_pixels:
-                result = _blend_result(current, result, runtime.stage.parameter(BLEND.name),
-                                       runtime.stage.parameter(BLEND_MODE.name), desc.provides)
+                result = blend_stage_result(current, result, runtime.stage, desc.provides)
             provided = {spec.key for spec in desc.provides}
             kept = tuple(e for e in current.context if e.spec.key not in provided and e.compatible(result))
             produced = tuple(e for e in result.context if e.spec.key in provided)
@@ -155,7 +157,7 @@ class StageSession:
             runtime.emit("STAGE_COMPLETED", "Image-stage unit completed", duration_ms=(perf_counter() - started) * 1000,
                          pixel_revision=result.pixel_revision)
             return result
-        except ResizeApprovalRequired:
+        except (ResizeApprovalRequired, PreviewCancelled):
             raise
         except Exception:
             runtime.emit("STAGE_PROCESS_FAILED", "Image-stage unit failed; inspect technical details before retrying", level="ERROR", exc_info=True,

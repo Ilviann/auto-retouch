@@ -4,14 +4,16 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import partial
+from threading import Event
+from time import monotonic
 
-from ..errors import ResizeApprovalRequired, RetouchingError
+from ..errors import PreviewCancelled, ResizeApprovalRequired, RetouchingError
 from ..imaging.jpeg import JpegRuntime, encode_rgb_samples, encode_srgb_strip
 from ..imaging.source import decode_source, read_srgb_source
 from ..jobs.execution import ImageDiagnostics
 from ..jobs.journal import runner_lock
-from ..pipeline.definition import parse_pipeline
-from ..pipeline.executor import StageRuntime, StageSession
+from ..pipeline.definition import BLEND, BLEND_MODE, parse_pipeline
+from ..pipeline.executor import StageRuntime, StageSession, blend_stage_result
 from ..pipeline.image_state import EXPOSED_SKIN, FACE_REGIONS, FACIAL_FEATURES, PERSON_FOREGROUND, ContextEntry
 from ..imaging.skin_matte import matte_strips, paint_protection
 from ..operations.white_balance import sample_neutral
@@ -21,8 +23,55 @@ from .batch import IndexedImage, SourceIndex
 
 THUMBNAIL_SIZE = 320
 OVERVIEW_SIZE = 1600
-# Input and one blended float32 RGB result. Larger images still render at native resolution.
+# Input and one float32 RGB result. Larger images still render at native resolution.
 COMPARISON_PIXEL_BUDGET = 768 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class TileProgress:
+    title: str
+    backend: str
+    completed: int
+    total: int
+    elapsed: float
+
+
+class PreviewProgress:
+    """One render request. The worker replaces one snapshot and the UI can request a stop."""
+
+    def __init__(self):
+        self.tiles: TileProgress | None = None
+        self.original: DisplayImage | None = None
+        self._cancelled = Event()
+
+    def cancel(self):
+        self._cancelled.set()
+
+    @property
+    def cancelled(self):
+        return self._cancelled.is_set()
+
+    def check_cancelled(self):
+        if self.cancelled:
+            raise PreviewCancelled()
+
+    def tile_reporter(self, runtime, title):
+        started = last_log = monotonic()
+
+        def report(completed, total):
+            nonlocal started, last_log
+            now = monotonic()
+            if not completed:
+                started = now
+            self.tiles = TileProgress(title, runtime.backend, completed, total, now - started)
+            self.check_cancelled()
+            if completed in (0, 1, total) or now - last_log >= 30:
+                last_log = now
+                runtime.emit("PREVIEW_TILE_PROGRESS",
+                             f"{title} on {runtime.backend.upper()} · {completed}/{total} tiles complete.",
+                             completed_tiles=completed, total_tiles=total, duration_ms=(now - started) * 1000)
+
+        return report
 
 
 class StagePreviewMode(StrEnum):
@@ -57,6 +106,7 @@ class _PreviewDiagnostics(ImageDiagnostics):
     def __init__(self, diagnostics, stage_id):
         super().__init__(diagnostics)
         self.stage_id = stage_id
+        self.active_stage = None
         self.stage_warning = None
         self.result_caption = None
         self.stage_messages = {}
@@ -81,17 +131,30 @@ class StageComparison:
         self._blended = None
 
     def render(self, request_id, parameters, *, resize_approvals=(), mode=StagePreviewMode.RESULT,
-               show_affected_areas=False):
+               show_affected_areas=False, progress=None):
         try:
             return self._render(request_id=request_id, parameters=parameters, _comparison=self,
-                                resize_approvals=resize_approvals, mode=mode, show_affected_areas=show_affected_areas)
-        except RetouchingError:
-            self.clear()
+                                resize_approvals=resize_approvals, mode=mode, show_affected_areas=show_affected_areas,
+                                progress=progress)
+        except RetouchingError as exc:
+            # Only completed inputs and validated model outputs reach the cache. Keep them for retry.
+            if not isinstance(exc, PreviewCancelled):
+                self.clear()
             raise
 
     def clear(self):
         self._baseline = None
         self._blended = None
+
+    @staticmethod
+    def model_output(stage, descriptor):
+        """A pixel-only model can reuse a full-opacity result across blend edits."""
+        if (not stage.model_ref or not descriptor.changes_pixels or descriptor.changes_geometry
+                or descriptor.provides):
+            return None
+        settings = dict(stage.parameters)
+        settings.update({BLEND.name: BLEND.default, BLEND_MODE.name: BLEND_MODE.default})
+        return replace(stage, parameters=tuple(settings.items()))
 
     def neutral_settings(self, x, y):
         if self._baseline is None:
@@ -247,7 +310,8 @@ class PreviewService:
 
     def picture(self, index: SourceIndex, image_id, request_id, *, process=False, stage_id=None,
                 through_stage=False, parameters=None, _comparison=None, resize_approvals=(),
-                on_pipeline_progress=None, mode=StagePreviewMode.RESULT, show_affected_areas=False) -> PicturePreview:
+                on_pipeline_progress=None, progress=None, mode=StagePreviewMode.RESULT,
+                show_affected_areas=False) -> PicturePreview:
         """Display the original, run the enabled pipeline, or compare a selected stage in memory."""
         log = _PreviewDiagnostics(self.diagnostics, stage_id)
         runtime = JpegRuntime(log, image_id, preview_request_id=request_id)
@@ -271,10 +335,21 @@ class PreviewService:
                     stages[-1].operation, stages[-1].operation_version).changes_pixels:
                 raise RetouchingError("PREVIEW_STAGE_REQUIRED", "Select a stage that changes pixels.")
             lock = runner_lock(self.root) if any(stage.model_ref is not None for stage in stages) else nullcontext()
+            if progress is None:
+                progress = PreviewProgress()
+            progress.check_cancelled()
             with lock:
-                return self._render(image, stages, runtime, title, stage_id, through_stage, _comparison,
-                                    resize_approvals, on_pipeline_progress if stage_id is None else None,
-                                    mode)
+                result = self._render(image, stages, runtime, title, stage_id, through_stage, _comparison,
+                                      resize_approvals, on_pipeline_progress if stage_id is None else None,
+                                      mode, progress)
+                progress.check_cancelled()
+                return result
+        except PreviewCancelled as exc:
+            if log.active_stage is not None:
+                log.active_stage.emit(exc.code, str(exc))
+            else:
+                runtime.emit(exc.code, str(exc), stage_instance_id=stage_id)
+            raise
         except ResizeApprovalRequired:
             raise
         except Exception as exc:
@@ -285,9 +360,13 @@ class PreviewService:
             if isinstance(exc, RetouchingError):
                 raise
             raise RetouchingError(code, message) from exc
+        finally:
+            log.active_stage = None
+            if progress is not None:
+                progress.original = None
 
     def _render(self, image, stages, runtime, title, stage_id, through_stage, comparison, resize_approvals,
-                on_pipeline_progress, mode):
+                on_pipeline_progress, mode, progress):
         from PIL import Image
 
         prefix, remaining = (stages[:-1], stages[-1:]) if through_stage else ((), stages)
@@ -306,19 +385,32 @@ class PreviewService:
             if on_pipeline_progress:
                 on_pipeline_progress("Loading photo…")
             state = decode_source(image.path, source_id=image.image_id, runtime=runtime)
+            progress.check_cancelled()
             _check_source(image)
             for stage in prefix:
-                state = self._process_stage(state, stage, runtime, resize_approvals)
+                state = self._process_stage(state, stage, runtime, resize_approvals, progress)
             histogram = stage_id is not None and self.editor.registry.descriptor(
                 stages[-1].operation, stages[-1].operation_version).input_histogram
             original = _full_display(Image.fromarray(encode_rgb_samples(state)), histogram=histogram)
             if comparison is not None:
                 comparison._baseline = (baseline_key, state, original, tuple(runtime.diagnostics.stage_messages))
+        if comparison is not None:
+            progress.original = original
         initial_revision = state.pixel_revision
         stage_input = state.pixels if mode != StagePreviewMode.RESULT else None
         log = runtime.diagnostics
-        result_key = baseline_key, remaining
         input_bytes = state.pixels.nbytes
+        # For a pixel-only model keep its normal, full-strength output in the single
+        # result slot. Live blend changes then need only the executor's strip arithmetic.
+        reblend = None
+        if comparison is not None and 2 * input_bytes <= COMPARISON_PIXEL_BUDGET:
+            selected, = remaining
+            descriptor = self.editor.registry.descriptor(selected.operation, selected.operation_version)
+            model_output = comparison.model_output(selected, descriptor)
+            if model_output is not None:
+                reblend = selected
+                remaining = (model_output,)
+        result_key = baseline_key, remaining
         if comparison is not None and comparison._blended is not None and comparison._blended[0] == result_key:
             _, state, log.result_caption, log.stage_warning, messages = comparison._blended
             log.stage_messages.update(dict.fromkeys(messages))
@@ -329,10 +421,13 @@ class PreviewService:
                 if on_pipeline_progress:
                     descriptor = self.editor.registry.descriptor(stage.operation, stage.operation_version)
                     on_pipeline_progress(f"Stage {number} of {len(remaining)} · {descriptor.title}")
-                state = self._process_stage(state, stage, runtime, resize_approvals)
+                state = self._process_stage(state, stage, runtime, resize_approvals, progress)
             if comparison is not None and input_bytes + state.pixels.nbytes <= COMPARISON_PIXEL_BUDGET:
                 comparison._blended = (result_key, state, log.result_caption, log.stage_warning,
                                        tuple(log.stage_messages))
+        if reblend is not None:
+            state = blend_stage_result(comparison._baseline[1], state, reblend, ())
+        progress.check_cancelled()
         if on_pipeline_progress:
             on_pipeline_progress("Preparing comparison…")
         _check_source(image)
@@ -372,12 +467,23 @@ class PreviewService:
         return PicturePreview(runtime.preview_request_id, f"{title} · {image.path.name}", original, result,
                               state.context, caption, runtime.diagnostics.stage_warning, warnings)
 
-    def _process_stage(self, state, stage, runtime, resize_approvals):
-        stage_runtime = StageRuntime(runtime.diagnostics, self.editor.stage_backend(stage), self.editor.checkpoints,
+    def _process_stage(self, state, stage, runtime, resize_approvals, progress):
+        backend = self.editor.stage_backend(stage)
+        title = self.editor.registry.descriptor(stage.operation, stage.operation_version).title
+        stage_runtime = StageRuntime(runtime.diagnostics, backend, self.editor.checkpoints,
                                      None, stage, runtime.image_id, preview_request_id=runtime.preview_request_id,
                                      resize_approved=stage.id in resize_approvals, onnx_backend=self.editor.backend)
-        with StageSession(self.editor.registry, self.editor.catalog, stage_runtime) as session:
-            return session.process(state, image_id=runtime.image_id)
+        runtime.diagnostics.active_stage = stage_runtime
+        progress.check_cancelled()
+        tracked = replace(stage_runtime, on_tile_progress=progress.tile_reporter(stage_runtime, title))
+        try:
+            with StageSession(self.editor.registry, self.editor.catalog, tracked) as session:
+                progress.check_cancelled()
+                result = session.process(state, image_id=runtime.image_id)
+                progress.check_cancelled()
+                return result
+        finally:
+            progress.tiles = None
 
     def _stages(self, stage_id, through_stage, parameters):
         editor = self.editor

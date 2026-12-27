@@ -1816,6 +1816,94 @@ class DesktopBatchTests(unittest.TestCase):
         self.assertEqual(message.text(), "Preparing preview…\nElapsed: 0:00:00")
         self.until(photo.run_pipeline.isEnabled, "second pipeline preview did not finish")
 
+    def test_tile_progress_cancel_retry_and_close_in_stage_and_pipeline_previews(self):
+        release = Event()
+        calls = []
+
+        class TiledExposure(Exposure):
+            def process(self, state):
+                for completed in range(4):
+                    self.runtime.on_tile_progress(completed, 3)
+                    calls.append(completed)
+                    if completed == 1 and not release.wait(10):
+                        raise TimeoutError("Test did not release this tile")
+                return super().process(state)
+
+        window, panel = self.open_window((self.source,))
+        self.wait_for_scan(panel, 1)
+        editor = panel.application.pipeline_service
+        editor.registry.register(replace(EXPOSURE, operation="test.tiled"), TiledExposure)
+        stage = window.pipeline_page._command(editor.add_operation, "test.tiled", 1).stages[0].stage
+        self.qt.processEvents()
+        card = window.pipeline_page.stage_cards[stage.id]
+        card.preview.click()
+        dialog = panel._stage_preview
+        try:
+            self.until(lambda: "1/3 tiles" in dialog.status.text(), "missing stage tile count")
+            self.assertIn("left", dialog.status.text())
+            self.assertEqual((dialog.live_progress.value(), dialog.live_progress.maximum()), (1, 3))
+            self.assertFalse(dialog.comparison.before.pixmap().isNull())
+            self.assertTrue(dialog.comparison.after.pixmap().isNull())
+            self.assertTrue(dialog.pending_title.isVisible())
+            self.assertIn("33% complete", dialog.pending_detail.text())
+            self.assertTrue(dialog.cancel_preview.isVisible())
+            dialog.cancel_preview.click()
+            self.assertFalse(dialog.cancel_preview.isEnabled())
+            self.assertIn("Stopping", dialog.status.text())
+        finally:
+            release.set()
+        self.until(lambda: dialog._future is None, "stage did not cancel")
+        self.assertEqual(calls, [0, 1])
+        self.assertIn("canceled", dialog.status.text())
+        self.assertFalse(dialog.pending_title.isVisible())
+        self.assertTrue(dialog.comparison.after.pixmap().isNull())
+        self.assertTrue(dialog.apply_preview.isEnabled())
+        dialog.apply_preview.click()
+        self.until(lambda: dialog._future is None, "stage did not retry")
+        self.assertEqual(calls, [0, 1, 0, 1, 2, 3])
+        self.assertFalse(dialog.comparison.after.pixmap().isNull())
+        dialog.close()
+
+        self.double_click_thumbnail(panel)
+        self.until(lambda: panel._picture_window is not None, "photo did not open")
+        photo = panel._picture_window
+        modal = photo.render_dialog
+        release.clear()
+        calls.clear()
+        photo.run_pipeline.click()
+        try:
+            self.until(lambda: "1/3 tiles" in modal.message.text(), "missing pipeline tile count")
+            self.assertIn("Stage 1 of 1", modal.message.text())
+            self.assertIn("Elapsed", modal.message.text())
+            self.assertEqual((modal.bar.value(), modal.bar.maximum()), (1, 3))
+            modal.cancel_preview.click()
+            self.assertFalse(modal.cancel_preview.isEnabled())
+        finally:
+            release.set()
+        self.until(photo.run_pipeline.isEnabled, "pipeline did not cancel")
+        self.assertEqual(calls, [0, 1])
+        self.assertIs(self.qt.activeModalWidget(), photo)
+        self.assertIn("canceled", photo.feedback.text())
+        self.assertFalse(photo.processed)
+        photo.run_pipeline.click()
+        self.assertTrue(modal.cancel_preview.isEnabled())
+        self.until(lambda: photo.processed, "pipeline did not retry")
+        photo.close()
+
+        release.clear()
+        calls.clear()
+        card.preview_pipeline.click()
+        dialog = panel._stage_preview
+        try:
+            self.until(lambda: "1/3 tiles" in dialog.status.text(), "preview in pipeline did not start")
+            dialog.close_button.click()
+        finally:
+            release.set()
+        self.until(lambda: panel._stage_preview is None, "stage did not finish closing")
+        self.assertEqual(calls, [0, 1])
+        self.assertEqual(sum(event["code"] == "PREVIEW_CANCELLED" for event in self.log.records), 3)
+        self.assertFalse(any(event["code"] == "STAGE_PROCESS_FAILED" for event in self.log.records))
+
     def test_preview_zoom_pan_and_overlay_preserve_displayed_detail(self):
         path = self.source / "detail.jpg"
         gradient = Image.linear_gradient("L")

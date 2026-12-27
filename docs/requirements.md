@@ -106,6 +106,10 @@ presets rather than fixed processing paths.
 | U94 | Detect motion blur direction and length per photo in a separate analysis stage and expose the measurement to Wiener deblurring. |
 | U95 | Estimate missed-focus blur radius per photo in a separate stage and expose it to Wiener and Richardson–Lucy deblurring. |
 | U96 | Keep the current desktop style. Let users discover operations by task, effect, everyday search terms or model, inspect before adding, and return to favorites or recent choices. Offer explicit, undoable additions with required analyses and help resolve existing dependencies in the right order. Support repeated and in-place insertion, stage and blocker navigation, collapse all, preview scope guidance and review of filtered photos without losing the contact sheet filter. |
+| U97 | Show progress for long-running models, allow users to cancel a preview, and flag slow models on their operation cards. |
+
+For U97 the initial list of slow models, tile-based estimates and cancellation
+boundaries are implementation choices. See [preview behavior](pipeline.md#preview-meaning).
 
 For U96 the six task names, search vocabulary, keyboard shortcuts, recent
 history limit and fixed review set while a preview is open are implementation

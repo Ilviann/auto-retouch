@@ -1,6 +1,6 @@
 """Whole-photo color grading through the local ModelScope CSRNet checkpoint."""
 
-from ..errors import RetouchingError
+from ..errors import PreviewCancelled, RetouchingError
 from ..pipeline.assets import ModelFile, ModelManifest
 from ..pipeline.definition import OperationDescriptor, Parameter
 from ..pipeline.image_state import ImageState
@@ -19,6 +19,7 @@ DESCRIPTOR = OperationDescriptor(
     "retouch.auto_color_grade", 1, "Auto color grade",
     parameters=(Parameter("strength", "Strength", 0.5, 0, 1, preview_on_change=True),),
     changes_pixels=True, model_refs=(MODEL.ref,), backends=MODEL.backends, inference_runtime="pytorch",
+    speed_note="Can be slow on CPU. Color grading makes two passes over the full photo.",
     description="Apply a learned color and tone adjustment to the entire image.")
 
 
@@ -43,7 +44,9 @@ class AutoColorGrade:
         if not self.strength:
             return state
         try:
-            pixels = self.network.grade(state.pixels, self.strength)
+            pixels = self.network.grade(state.pixels, self.strength, self.runtime.on_tile_progress)
+        except PreviewCancelled:
+            raise
         except Exception as exc:
             raise RetouchingError("AI_INFERENCE_FAILED", f"Auto color grade failed on PyTorch {self.runtime.backend}. "
                                   "Check device memory and the technical details.") from exc

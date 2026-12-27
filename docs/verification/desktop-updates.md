@@ -241,3 +241,40 @@ Total 149 focused tests. The busy-worker test checks the actual transient
 exclusive-file lock and its chained exception. The earlier assertion referred
 to the legacy byte-range lock. No setup, backend change or full smoke run was
 performed.
+
+## Long model previews
+
+Checked 27 December 2026 for U97. The three recent Auto ReTouch 0.1.3 sessions
+ended at `STAGE_PREPARED` for the two Restormer v1.0 stages. The logs showed
+successful CPU loading, with no exception or evidence of how far inference
+had progressed. The same oriented JPEG requires 13 × 19 overlapping tiles.
+
+On the Ryzen 7 7840HS with Python 3.14.7 and PyTorch 2.15.0+cpu, a headless
+stage preview of that 3648 × 5472 photo with Restormer v1.0 defocus completed
+all 247 tiles in 1,080.30 s. The first render including setup and display
+conversion took 1,084.53 s. Changing blending from 15% to 35% took 1.12 s,
+changed the result and reused the single inference. The process peaked at
+2,061.5 MiB working set across both renders. Both completed without errors
+and the source file hash stayed unchanged. This run used the first progress
+callback while other checks were running. It establishes completion on this
+machine, with no controlled throughput comparison.
+
+After sharing the tile counter across models, a separate run on the same
+photo reported 1 of 247 tiles. Cancellation took 4.16 s while the next tile
+finished (peak working set 1,894.6 MiB). The log recorded `STAGE_RELEASED`
+then `PREVIEW_CANCELLED`, with no failure and no partial result in the cache.
+
+The revised preview service reported progress with the installed Restormer
+defocus, CSRNet and Alibaba blemish models on PyTorch CPU and NAFNet REDS on
+ONNX Runtime DirectML for a 530 × 88 generated chart. Each changed blend
+reused its model output. In offscreen Qt, the installed motion model ran on a
+712 × 120 chart. Cancellation during a tile released the model in both stage
+and whole-pipeline previews. Retrying the stage completed all three tiles.
+Visual inspection covered the folded card, stage input and pending result,
+progress dialog and completed comparison in a narrow window.
+
+37 focused tests passed. They covered tile progress across all three preview
+scopes, cancellation and retry, late completion, skipped repair tiles, blend
+equivalence and cache limits, desktop controls, runtime import boundaries,
+staged checkpoint compatibility and the CSRNet workers. CUDA, minimum GPU
+memory and retouching quality remain unverified by these checks.

@@ -19,3 +19,19 @@ class Operation(Protocol):
     def process(self, state: ImageState) -> ImageState: ...
 
     def release(self) -> None: ...
+
+
+class TileCounter:
+    """Report one stage's work across all of its grids, including skipped tiles."""
+
+    def __init__(self, total, report):
+        self.total = total
+        self.report = report
+        self.completed = 0
+        if report and total:
+            report(0, total)
+
+    def advance(self):
+        self.completed += 1
+        if self.report:
+            self.report(self.completed, self.total)

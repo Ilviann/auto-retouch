@@ -431,6 +431,11 @@ class StageCard(QFrame):
         summary.addWidget(self.license_badge)
         summary.addWidget(version)
         layout.addLayout(summary)
+        if descriptor.speed_note:
+            speed = QLabel(descriptor.speed_note, objectName="stageSpeedNote", wordWrap=True,
+                           textFormat=Qt.TextFormat.PlainText)
+            speed.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            layout.addWidget(speed)
         self.notice = QLabel(objectName="stageNotice", textFormat=Qt.TextFormat.PlainText, wordWrap=True)
         self.notice.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.notice.hide()

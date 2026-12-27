@@ -218,6 +218,12 @@ accept percentages. For example, entering 55% stores `0.55` in pipeline JSON.
 **Normal** uses the stage result, **Screen** lightens edited pixels, and
 **Darken** keeps the darker value of each edited RGB channel.
 
+Slow models have a note on the card. Restormer can take many minutes on CPU
+for one large photo. Watch the tile count and estimated time left in the stage.
+**Cancel preview** keeps the window open and preserves draft settings. Processing
+stops after the current tile or, for operations without tile progress, at a
+stage boundary. Choose **Preview changes** or **Run pipeline** to retry.
+
 Choose **Pinned** in stage preview to compare the same draft across a sample.
 Open the position menu to jump to a photo or see which photos have been viewed
 with the current settings.

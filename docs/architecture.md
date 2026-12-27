@@ -419,12 +419,22 @@ Whole-pipeline and stage comparisons use the shared operation registry. The Qt
 stage dialog manages draft parameters and saves them with the headless editor
 command. The preview service reuses one validated stage input per open dialog,
 including upstream context for a stage comparison with preceding operations.
-Within a 768 MiB combined float-buffer budget the comparison also retains the
-latest blended result. The key covers the indexed source identity, backend pair,
+Within a 768 MiB combined float-buffer budget the comparison also retains one
+result. Pixel-only models cache their output before blending so the shared
+executor blend function can apply new settings without loading the model again.
+Other stages retain their final result. The key covers the indexed source identity, backend pair,
 model manifests and checkpoint root, resolved upstream stages, selected settings
 and resize approvals. Larger photos retain the input and recompute the result
 as needed. Changing photos or closing the dialog releases the cached comparison.
 Pins, counts of settings viewed and review notes never store full image buffers.
+
+Each render has a plain Python cancellation event and a single latest progress
+snapshot. A preview-only callback on the stage runtime reports completed tiles
+and checks for cancellation. The Qt thread polls the snapshot and can display
+the validated comparison input while the result is pending. Batch execution
+keeps its existing control boundaries. The descriptor's speed note is display
+text and does not participate in staged checkpoint identity.
+
 Serialize future queued GPU preview work
 with batch inference instead of loading another neural stack alongside it.
 By default, defer GPU preview requests until an image boundary in sequential mode

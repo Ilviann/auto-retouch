@@ -18,14 +18,15 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QForm
 
 from ...application.batch import ExistingOutputDecision, ExistingOutputs
 from ...application.curation import PhotoSelection, comparison_label, review_report
-from ...errors import ResizeApprovalRequired, RetouchingError
+from ...application.preview import PreviewProgress
+from ...errors import PreviewCancelled, ResizeApprovalRequired, RetouchingError
 from ...imaging.source import SOURCE_EXTENSIONS
 from ...imaging.export_settings import FORMATS, BmpSettings, JpegSettings, JxlSettings, PngSettings, TiffSettings, encode_settings
 from .controls import Choices, ToolRow, icon_button, primary, title
 from .icons import IconLabel, icon
 from .photo_grid import THUMBNAIL_SIZES, PhotoGrid
 from .photo_review import PhotoReview
-from .picture_window import PictureComparison, PictureWindow, preview_footer
+from .picture_window import PictureComparison, PictureWindow, preview_footer, tile_status
 from .stage_preview_window import StagePreviewWindow, confirm_resize
 from .window_size import WindowSize
 
@@ -1170,7 +1171,7 @@ class BatchPanel(QWidget):
 
         def submit(parameters, approvals, mode):
             return self._executor.submit(self._stage_comparison.render, uuid4().hex, parameters,
-                                         resize_approvals=approvals, mode=mode)
+                                         resize_approvals=approvals, mode=mode, progress=dialog.progress)
 
         def guide(parameters):
             draft = replace(stage, parameters=tuple(parameters.items()))
@@ -1379,6 +1380,7 @@ class BatchPanel(QWidget):
             if not resize_approvals:
                 self._preview_started_at = monotonic()
             # The worker writes only to this request's mailbox, even if the window closes.
+            self._preview_progress = PreviewProgress()
             self._preview_messages = deque(["Preparing preview…"], maxlen=1)
             on_progress = self._preview_messages.append
             self._update_preview_progress()
@@ -1389,11 +1391,23 @@ class BatchPanel(QWidget):
             self.setup_message.setText("Opening original…")
         self._submit("preview" if process else "original", partial(
             self.application.preview_service.picture, index, image_id, request_id, process=process,
-            resize_approvals=resize_approvals, on_pipeline_progress=on_progress))
+            resize_approvals=resize_approvals, on_pipeline_progress=on_progress,
+            progress=self._preview_progress if process else None))
+
+    def _cancel_preview(self):
+        self._preview_progress.cancel()
+        self._update_preview_progress()
 
     def _update_preview_progress(self):
         elapsed = _duration(int(monotonic() - self._preview_started_at))
-        self._picture_window.render_dialog.message.setText(f"{self._preview_messages[-1]}\nElapsed: {elapsed}")
+        tiles = self._preview_progress.tiles
+        stopping = self._preview_progress.cancelled
+        message = self._preview_messages[-1]
+        if stopping:
+            message += "\nStopping after the current tile…" if tiles else "\nStopping preview…"
+        elif tiles:
+            message += f"\n{tile_status(tiles)} in this stage"
+        self._picture_window.render_dialog.show_progress(f"{message}\nElapsed: {elapsed}", tiles, stopping)
 
     def _preview_still_current(self, action):
         if self._closing:
@@ -1437,6 +1451,7 @@ class BatchPanel(QWidget):
             sample.currentIndexChanged.connect(self._change_picture_scope)
             sample.show()
         window.run_pipeline.clicked.connect(lambda: self._request_picture(self._picture_index, self._picture_id, process=True))
+        window.render_dialog.cancel_preview.clicked.connect(self._cancel_preview)
         window.previous.clicked.connect(lambda: self._navigate_picture(-1))
         window.next.clicked.connect(lambda: self._navigate_picture(1))
         window.edit_stage.connect(self._edit_preview_stage)
@@ -1455,6 +1470,8 @@ class BatchPanel(QWidget):
                 self._request_picture(index, image_id, process=True)
 
     def _finish_picture(self):
+        if self._task and self._task[0] == "preview":
+            self._preview_progress.cancel()
         if not self._return_photo:
             self._restore_sheet()
         self._picture_window = None
@@ -1675,6 +1692,11 @@ class BatchPanel(QWidget):
                 for label in (self.job_heading, self.job_counts, self.job_metadata, self.job_message, self.worker_warning):
                     label.clear()
             result = future.result()
+            if action == "preview":
+                self._preview_progress.check_cancelled()
+        except PreviewCancelled:
+            if current:
+                feedback.setText("Preview canceled. Run the pipeline to try again.")
         except Exception as exc:
             if action == "start":
                 self._stop_timing()
@@ -1935,6 +1957,8 @@ class BatchPanel(QWidget):
         if self._stage_preview is not None and not self._stage_preview.close():
             return False
         self._closing = True
+        if self._task and self._task[0] == "preview":
+            self._preview_progress.cancel()
         if self._choices_timer.isActive():
             self._save_choices()
         self._save_preferences()

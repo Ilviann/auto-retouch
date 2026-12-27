@@ -49,7 +49,7 @@ STYLE = """
     QLabel#stageNumber, QLabel#stageSummary, QLabel#stageVersion, QLabel#batchSourceSummary,
     QLabel#previewTarget, QLabel#draftScope, QLabel#previewStatistics, QLabel#photoInfo,
     QLabel#hint, QLabel#currentZoom, QLabel#operationLabel, QLabel#jobTiming { color: #b7bbc3; }
-    QLabel#stageNotice, QLabel#batchBlocker, QLabel#stageStatus, QLabel#diagnosticsWarning,
+    QLabel#stageNotice, QLabel#stageSpeedNote, QLabel#batchBlocker, QLabel#stageStatus, QLabel#diagnosticsWarning,
     QLabel#stagePreviewFeedback, QLabel#jobWorkerWarning, QLabel#photoWarning,
     QLabel#pipelineCommandError { color: #ffc287; }
     QLabel#stageNotice[severity="error"], QLabel#batchBlocker { color: #ff999b; }

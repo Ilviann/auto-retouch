@@ -4,6 +4,8 @@ import numpy as np
 import torch
 from torch import nn
 
+from .base import TileCounter
+
 
 def _srgb_tensor(pixels, device):
     linear = torch.tensor(pixels, device=device).permute(2, 0, 1).unsqueeze(0)
@@ -24,7 +26,7 @@ class CSRNet(nn.Module):
         self.cond_scale2, self.cond_shift2 = nn.Linear(32, 64), nn.Linear(32, 64)
         self.cond_scale3, self.cond_shift3 = nn.Linear(32, 3), nn.Linear(32, 3)
 
-    def _condition(self, pixels, device):
+    def _condition(self, pixels, device, output_tiles, progress):
         # The first padded 7x7 convolution needs at least five input samples per axis.
         height, width = pixels.shape[:2]
         if min(height, width) < 5:
@@ -33,8 +35,10 @@ class CSRNet(nn.Module):
         rows, cols = ((length + 3) // 8 for length in pixels.shape[:2])
         total = torch.zeros((1, 32), device=device, dtype=torch.float64)
         block = 64
-        for y in range(0, rows, block):
-            for x in range(0, cols, block):
+        ys, xs = range(0, rows, block), range(0, cols, block)
+        counter = TileCounter(len(ys) * len(xs) + output_tiles, progress)
+        for y in ys:
+            for x in xs:
                 ny, nx = min(block, rows - y), min(block, cols - x)
                 top, left = max(0, 8 * y - 8), max(0, 8 * x - 8)
                 patch = pixels[top:8 * (y + ny) + 8, left:8 * (x + nx) + 8]
@@ -43,20 +47,22 @@ class CSRNet(nn.Module):
                     features = conv(features).relu_()
                 dy, dx = y - top // 8, x - left // 8
                 total += features[:, :, dy:dy + ny, dx:dx + nx].sum((2, 3), dtype=torch.float64)
-        return (total / (rows * cols)).float()
+                counter.advance()
+        return (total / (rows * cols)).float(), counter
 
     @torch.inference_mode()
-    def grade(self, pixels, strength):
+    def grade(self, pixels, strength, progress=None):
         device = self.conv1.weight.device
-        condition = self._condition(pixels, device)
+        ys, xs = range(0, pixels.shape[0], 256), range(0, pixels.shape[1], 256)
+        condition, counter = self._condition(pixels, device, len(ys) * len(xs), progress)
         layers = ((self.conv1, self.cond_scale1, self.cond_shift1),
                   (self.conv2, self.cond_scale2, self.cond_shift2),
                   (self.conv3, self.cond_scale3, self.cond_shift3))
         modulation = [(conv, scale(condition)[:, :, None, None], shift(condition)[:, :, None, None])
                       for conv, scale, shift in layers]
         output = np.empty_like(pixels)
-        for y in range(0, pixels.shape[0], 256):
-            for x in range(0, pixels.shape[1], 256):
+        for y in ys:
+            for x in xs:
                 area = (slice(y, y + 256), slice(x, x + 256))
                 source = pixels[area]
                 tile = _srgb_tensor(source, device)
@@ -71,6 +77,7 @@ class CSRNet(nn.Module):
                 linear = torch.where(tile <= .04045, tile / 12.92, ((tile + .055) / 1.055).pow(2.4))
                 edited = linear[0].permute(1, 2, 0).cpu().numpy()
                 output[area] = source + strength * (edited - source) if strength < 1 else edited
+                counter.advance()
         return output
 
 

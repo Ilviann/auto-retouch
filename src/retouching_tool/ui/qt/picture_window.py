@@ -1,6 +1,6 @@
 """A separate picture window for an original or a before/after comparison."""
 
-from math import floor, isclose
+from math import ceil, floor, isclose
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QKeySequence, QPainter, QShortcut
@@ -384,11 +384,14 @@ class PictureComparison(QWidget):
         self.result_pane.setVisible(not overlay or not before)
         self._refresh_zoom.start()
 
-    def display(self, preview):
-        self.info.setText(f"{preview.original.width} × {preview.original.height} px   ·   sRGB")
-        self.before.show_pixels(preview.original)
+    def display_input(self, original):
+        self.info.setText(f"{original.width} × {original.height} px   ·   sRGB")
+        self.before.show_pixels(original)
         self.zoom_controls.setEnabled(True)
         self._refresh_zoom.start()
+
+    def display(self, preview):
+        self.display_input(preview.original)
         if preview.result is not None:
             self.after.show_pixels(preview.result)
             self.result_label.setText(preview.result_caption or self._result_caption)
@@ -413,21 +416,42 @@ def preview_footer(layout):
     return actions
 
 
+def tile_status(tiles):
+    text = f"{tiles.backend.upper()} · {tiles.completed}/{tiles.total} tiles"
+    if 0 < tiles.completed < tiles.total:
+        remaining = ceil(tiles.elapsed * (tiles.total - tiles.completed) / tiles.completed)
+        minutes, seconds = divmod(remaining, 60)
+        text += f" · ~{minutes}m {seconds:02}s left" if minutes else f" · ~{seconds}s left"
+    return text
+
+
 class RenderProgressDialog(QDialog):
     def __init__(self, preview):
         super().__init__(preview)
         self.setWindowTitle(preview.windowTitle())
         self.setWindowModality(Qt.WindowModality.WindowModal)
         layout = QVBoxLayout(self)
-        self.message = QLabel()
+        self.message = QLabel(textFormat=Qt.TextFormat.PlainText)
         layout.addWidget(self.message)
-        progress = QProgressBar(accessibleName="Preview progress")
-        progress.setRange(0, 0)
-        progress.setMinimumWidth(260)
-        layout.addWidget(progress)
+        self.bar = QProgressBar(accessibleName="Preview progress")
+        self.bar.setRange(0, 0)
+        self.bar.setMinimumWidth(300)
+        layout.addWidget(self.bar)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        self.cancel_preview = QPushButton("Cancel preview", autoDefault=False)
+        actions.addWidget(self.cancel_preview)
         self.close_preview = QPushButton("Close preview", autoDefault=False)
         self.close_preview.clicked.connect(self.reject)
-        layout.addWidget(self.close_preview, alignment=Qt.AlignmentFlag.AlignRight)
+        actions.addWidget(self.close_preview)
+        layout.addLayout(actions)
+
+    def show_progress(self, message, tiles, stopping):
+        self.message.setText(message)
+        self.cancel_preview.setEnabled(not stopping)
+        self.bar.setRange(0, tiles.total if tiles else 0)
+        if tiles:
+            self.bar.setValue(tiles.completed)
 
     def reject(self):
         self.parentWidget().reject()
@@ -478,7 +502,6 @@ class PictureWindow(QDialog):
         self.display(preview)
         self.render_dialog = RenderProgressDialog(self)
         self.render_dialog.setWindowTitle("Pipeline preview")
-        self.render_dialog.message.setTextFormat(Qt.TextFormat.PlainText)
         self.finished.connect(self.render_dialog.hide)
         self.finished.connect(self.comparison.clear)
 
